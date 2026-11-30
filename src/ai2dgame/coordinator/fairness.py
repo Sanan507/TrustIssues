@@ -110,6 +110,11 @@ class FairnessCoordinator:
         elif proposal.action_type == "collapse_floor":
             floor = next((f for f in world.floors if f.entity_id == proposal.target_id), None)
             if floor and floor.phase == FloorPhase.SOLID:
+                candidate = world.clone_for_planning()
+                cand_floor = next(f for f in candidate.floors if f.entity_id == proposal.target_id)
+                cand_floor.phase = FloorPhase.OPEN
+                if not self.verify_feasible_path(candidate):
+                    return False
                 floor.phase = FloorPhase.WARNING
                 floor.telegraph_remaining = proposal.telegraph_seconds
                 world.events.append(WorldEvent("telegraph", floor.rect.center_x, floor.rect.center_y, "floor"))
@@ -118,18 +123,22 @@ class FairnessCoordinator:
         elif proposal.action_type == "shift_wall":
             wall = next((w for w in world.walls if w.entity_id == proposal.target_id), None)
             if wall and wall.phase == HazardPhase.IDLE:
-                prev_ox, prev_oy = wall.target_offset_x, wall.target_offset_y
-                wall.target_offset_x = max(
+                off_x = max(
                     wall.min_offset_x,
                     min(wall.max_offset_x, float(proposal.payload.get("offset_x", 0.0))),
                 )
-                wall.target_offset_y = max(
+                off_y = max(
                     wall.min_offset_y,
                     min(wall.max_offset_y, float(proposal.payload.get("offset_y", 0.0))),
                 )
-                if not self.verify_feasible_path(world):
-                    wall.target_offset_x, wall.target_offset_y = prev_ox, prev_oy
+                candidate = world.clone_for_planning()
+                cand_wall = next(w for w in candidate.walls if w.entity_id == proposal.target_id)
+                cand_wall.target_offset_x = off_x
+                cand_wall.target_offset_y = off_y
+                if not self.verify_feasible_path(candidate):
                     return False
+                wall.target_offset_x = off_x
+                wall.target_offset_y = off_y
                 wall.phase = HazardPhase.WARNING
                 wall.telegraph_remaining = proposal.telegraph_seconds
                 world.events.append(WorldEvent("telegraph", wall.rect.center_x, wall.rect.center_y, "wall"))
@@ -153,11 +162,10 @@ class FairnessCoordinator:
                 target_ext = bool(proposal.payload.get("extended", not stair.extended))
                 if target_ext == stair.extended:
                     return False
-                prev = stair.extended
-                stair.extended = target_ext
-                feasible = self.verify_feasible_path(world)
-                stair.extended = prev
-                if not feasible:
+                candidate = world.clone_for_planning()
+                cand_stair = next(s for s in candidate.stairs if s.entity_id == proposal.target_id)
+                cand_stair.extended = target_ext
+                if not self.verify_feasible_path(candidate):
                     return False
                 stair.pending_extended = target_ext
                 stair.telegraph_remaining = proposal.telegraph_seconds
@@ -169,11 +177,9 @@ class FairnessCoordinator:
             door = world.goal
             if not door.relocated and door.pending_anchor_idx is None and 0 <= idx < len(door.alt_anchors):
                 ax, ay = door.alt_anchors[idx]
-                prev_x, prev_y = door.rect.x, door.rect.y
-                door.rect.x, door.rect.y = ax, ay
-                feasible = self.verify_feasible_path(world)
-                door.rect.x, door.rect.y = prev_x, prev_y
-                if not feasible:
+                candidate = world.clone_for_planning()
+                candidate.goal.rect.x, candidate.goal.rect.y = ax, ay
+                if not self.verify_feasible_path(candidate):
                     return False
                 door.pending_anchor_idx = idx
                 door.telegraph_remaining = proposal.telegraph_seconds

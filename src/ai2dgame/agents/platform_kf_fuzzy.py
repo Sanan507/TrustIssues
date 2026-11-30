@@ -56,6 +56,9 @@ class KalmanFuzzyPlatformAgent(AdaptiveAgent):
     tracker: PlayerKalmanTracker = field(default_factory=PlayerKalmanTracker)
     last_prediction: tuple[float, float] = (0.0, 0.0)
 
+    def on_attempt_end(self, world: WorldState) -> None:
+        self.tracker.reset()
+
     def propose(self, world: WorldState, dt: float) -> list[ActionProposal]:
         if not world.player.alive:
             self.tracker.reset()

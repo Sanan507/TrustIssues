@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 
 from ai2dgame.agents.base import AdaptiveAgent
 from ai2dgame.config import MIN_TELEGRAPH_SECONDS
-from ai2dgame.engine.models import ActionProposal, HazardPhase, WorldState
+from ai2dgame.engine.models import ActionProposal, HazardPhase, WorldEvent, WorldState
 
 
 @dataclass(slots=True)
@@ -34,6 +34,7 @@ class ThompsonSamplingSpikeAgent(AdaptiveAgent):
     )
     rng: random.Random = field(default_factory=random.Random)
     active_arm_by_spike: dict[str, int] = field(default_factory=dict)
+    engaged_spikes: set[str] = field(default_factory=set)
 
     def select_arm(self, spike_id: str) -> int:
         """Sample from each arm's Beta posterior and select the highest sample."""
@@ -51,6 +52,33 @@ class ThompsonSamplingSpikeAgent(AdaptiveAgent):
             self.arms[arm_idx].alpha += 1.0
         else:
             self.arms[arm_idx].beta += 1.0
+
+    def on_events(self, world: WorldState, events: list[WorldEvent]) -> None:
+        """Observe spike engagements and deaths to update Beta posteriors online."""
+        for spike in world.spikes:
+            if spike.phase in (HazardPhase.WARNING, HazardPhase.ACTIVE):
+                self.engaged_spikes.add(spike.entity_id)
+
+        for ev in events:
+            if ev.kind == "death" and ev.detail == "impaled_by_spike":
+                for spike in world.spikes:
+                    if spike.phase == HazardPhase.ACTIVE and world.player.rect.intersects(spike.rect):
+                        self.record_outcome(spike.entity_id, caught_player=True)
+                        self.engaged_spikes.discard(spike.entity_id)
+                        self.active_arm_by_spike.pop(spike.entity_id, None)
+
+        for spike in world.spikes:
+            if spike.entity_id in self.engaged_spikes and spike.phase in (
+                HazardPhase.COOLDOWN,
+                HazardPhase.IDLE,
+            ):
+                self.record_outcome(spike.entity_id, caught_player=False)
+                self.engaged_spikes.discard(spike.entity_id)
+                self.active_arm_by_spike.pop(spike.entity_id, None)
+
+    def on_attempt_end(self, world: WorldState) -> None:
+        self.engaged_spikes.clear()
+        self.active_arm_by_spike.clear()
 
     def propose(self, world: WorldState, dt: float) -> list[ActionProposal]:
         """Propose spike warning activation when player enters sampled trigger zone."""

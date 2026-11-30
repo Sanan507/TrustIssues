@@ -20,23 +20,24 @@ This document explains how the codebase is structured, how the deterministic gam
 ```text
 src/ai2dgame/
 ├── config.py                 # Physics constants, player feel tuning, fairness limits
+├── session.py                # Shared GameSession loop (agents -> coordinator -> physics -> hooks)
 ├── main.py                   # CLI entry point (interactive Pygame or --headless bot run)
 ├── engine/
-│   ├── models.py             # WorldState, PlayerState, affordance entities, ActionProposal
-│   ├── physics.py            # Deterministic 60Hz kinematics (coyote time, jump buffer, crush)
-│   └── level_loader.py       # Pydantic-validated JSON level schema & loader
+│   ├── models.py             # WorldState (+ clone_for_planning), PlayerState, affordances, CameraState
+│   ├── physics.py            # Deterministic 60Hz kinematics (coyote, jump buffer, corner correction)
+│   └── level_loader.py       # Pydantic-validated JSON level schema & campaign discovery
 ├── agents/
-│   ├── base.py               # AdaptiveAgent ABC returning list[ActionProposal]
-│   ├── wall_ga.py            # Genetic Algorithm (walls & collapsible floor schedules)
-│   ├── spike_ts.py           # Thompson Sampling (Beta-Bernoulli spike/trap timing)
+│   ├── base.py               # AdaptiveAgent ABC (propose, on_events, on_attempt_end)
+│   ├── wall_ga.py            # Genetic Algorithm (walls & collapsible/sliding floors)
+│   ├── spike_ts.py           # Thompson Sampling (Beta-Bernoulli spike timing + online updates)
 │   ├── platform_kf_fuzzy.py  # 2D Kalman Filter + Fuzzy Logic (platforms & sawblades)
 │   └── stair_mcts.py         # Monte Carlo Tree Search (stairs, floors & baiting door)
 ├── coordinator/
-│   └── fairness.py           # Fairness Contract, conflict arbitration, RRT/A* hook
+│   └── fairness.py           # Fairness Contract, conflict arbitration, non-mutating verification
 ├── bots/
 │   └── bot_player.py         # Optimal & noisy human-like test/training bots
 └── ui/
-    ├── renderer.py           # Pygame renderer: animations, particles, screen shake, debug HUD
+    ├── renderer.py           # Pygame renderer: 2D camera, animations, particles, shake, debug HUD
     └── sfx.py                # Procedural retro sound effects via NumPy + pygame.mixer
 ```
 
