@@ -1,32 +1,39 @@
-# TrustIssues — AI-Powered 2D Ragebait Game
+# TrustIssues
 
-CS-272 (Artificial Intelligence) semester project: a *Level Devil*-inspired 2D ragebait platformer where the environment itself—collapsible floors, slamming walls, directional spikes, moving platforms, sawblades, stairs, and even the exit door—adapts to deceive the player while remaining provably fair and solvable.
+A 2D ragebait platformer for CS-272 (Artificial Intelligence). Instead of static, memorized traps, the level environment (collapsible and sliding floors, slamming walls, directional spikes, moving platforms, sawblades, stairs, and the exit door) reacts to player behavior through coordinated AI agents while keeping every level solvable.
 
 ## Documentation
 
-- [Roadmap](docs/ROADMAP.md) — Test-gated Phases 1–5 development plan and acceptance gates
-- [Architecture](docs/ARCHITECTURE.md) — System pipeline, object-affordance catalog, physics specs, and extension guide
-- [Contributing](docs/CONTRIBUTING.md) — Collaborator setup, workflows, and testing guidelines
+- [Roadmap](docs/ROADMAP.md): Phased development plan and test gates.
+- [Architecture](docs/ARCHITECTURE.md): Code layout, tick pipeline, object types, and physics numbers.
+- [Contributing](docs/CONTRIBUTING.md): Setup steps, branch rules, and test workflow.
 
-## Quick Start
+## Setup
+
+Requires Python 3.12 or newer (tested on Python 3.14).
 
 ```powershell
 python -m pip install -r requirements.txt
 python -m pip install -e .
+```
 
-# Run test suite
+## Run and Test
+
+```powershell
+# Run the test suite
 python -m pytest -v
 
-# Run headless bot smoke simulation
+# Run a headless bot simulation (no window)
 python -m ai2dgame.main --headless
 
-# Play interactive game
+# Play the game
 python -m ai2dgame.main
 ```
 
-### Controls
-- **Move:** `A` / `D` or `Left` / `Right`
-- **Jump (hold for higher jump):** `Space` / `W` / `Up`
-- **Toggle AI Debug Overlay:** `F1`
-- **Reset Run:** `R`
-- **Full Level Restart:** `Shift + R`
+## Controls
+
+- Move: `A` / `D` or `Left` / `Right`
+- Jump (hold for higher jump): `Space` / `W` / `Up`
+- Toggle AI Debug Overlay: `F1`
+- Respawn at checkpoint: `R`
+- Restart current level: `Shift + R`

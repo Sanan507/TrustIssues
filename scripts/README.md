@@ -1,5 +1,5 @@
 # Scripts
 
-Reserved for offline training and evaluation utilities:
-- Phase 3: `train_ga.py` — Offline Genetic Algorithm trainer saving evolved policies to `policies/`
-- Phase 5: `evaluate.py` — Automated bot benchmarks and Matplotlib report plots
+Directory for offline training and benchmark scripts:
+- Phase 4: `train_ga.py` - offline Genetic Algorithm trainer saving evolved policies to `policies/`
+- Phase 6: `evaluate.py` - automated bot benchmarks and Matplotlib evaluation plots

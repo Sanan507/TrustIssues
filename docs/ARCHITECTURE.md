@@ -1,109 +1,84 @@
-# System Architecture — TrustIssues (AI-Powered 2D Ragebait Game)
+# System Architecture
 
-This document explains how the codebase is structured, how the deterministic game engine interacts with the AI agents and Fairness Coordinator, and how to extend maps, objects, and AI models cleanly.
+This document covers the code layout, simulation loop, level object types, and physics tuning.
 
----
+## 1. Design Rules
 
-## 1. High-Level Design Principles
+1. Headless/UI split: `engine`, `agents`, `coordinator`, `bots`, and `session` do not import `pygame`. The same 60 Hz physics loop (`DT = 1/60`) runs for interactive play, bots, GA training, and tests.
+2. Object-affordance levels: Levels declare manipulable objects (`floors`, `walls`, `spikes`, `platforms`, `stairs`, `saws`, `goal` anchors) with movement bounds and `ai_controllable` flags. Agents query object capabilities dynamically instead of hardcoding level coordinates.
+3. Propose -> Arbitrate -> Verify -> Commit: Agents never mutate `WorldState` directly. Each tick, agents submit `ActionProposal` objects to `FairnessCoordinator`, which checks telegraph timers, safety margins, action budgets, and path feasibility on a cloned state before committing changes.
 
-1. **Strict Headless / UI Separation:**
-   The `engine`, `agents`, `coordinator`, and `bots` packages never import `pygame`. Simulation runs identically at `60 Hz` (`DT = 1/60`) whether rendered on screen or executed headlessly for Genetic Algorithm training, MCTS rollouts, and `pytest` benchmarks.
-2. **Object-Affordance Model (No Hardcoded Traps):**
-   Levels declare *manipulable environmental objects* (`floors`, `walls`, `spikes`, `platforms`, `stairs`, `sawblades`, `goal` anchors) along with allowed movement bounds and `ai_controllable` flags. AI agents inspect object affordances dynamically rather than hardcoding level-specific coordinates.
-3. **Propose → Arbitrate → Verify → Commit:**
-   AI agents never mutate `WorldState` directly. Every tick, agents submit `ActionProposal` objects to the `FairnessCoordinator`, which enforces telegraphing, safety margins, local disruption budgets, and physics-aware reachability before committing changes.
-
----
-
-## 2. Module Map
+## 2. Package Layout
 
 ```text
 src/ai2dgame/
-├── config.py                 # Physics constants, player feel tuning, fairness limits
-├── session.py                # Shared GameSession loop (agents -> coordinator -> physics -> hooks)
-├── main.py                   # CLI entry point (interactive Pygame or --headless bot run)
-├── engine/
-│   ├── models.py             # WorldState (+ clone_for_planning), PlayerState, affordances, CameraState
-│   ├── physics.py            # Deterministic 60Hz kinematics (coyote, jump buffer, corner correction)
-│   └── level_loader.py       # Pydantic-validated JSON level schema & campaign discovery
-├── agents/
-│   ├── base.py               # AdaptiveAgent ABC (propose, on_events, on_attempt_end)
-│   ├── wall_ga.py            # Genetic Algorithm (walls & collapsible/sliding floors)
-│   ├── spike_ts.py           # Thompson Sampling (Beta-Bernoulli spike timing + online updates)
-│   ├── platform_kf_fuzzy.py  # 2D Kalman Filter + Fuzzy Logic (platforms & sawblades)
-│   └── stair_mcts.py         # Monte Carlo Tree Search (stairs, floors & baiting door)
-├── coordinator/
-│   └── fairness.py           # Fairness Contract, conflict arbitration, non-mutating verification
-├── bots/
-│   └── bot_player.py         # Optimal & noisy human-like test/training bots
-└── ui/
-    ├── renderer.py           # Pygame renderer: 2D camera, animations, particles, shake, debug HUD
-    └── sfx.py                # Procedural retro sound effects via NumPy + pygame.mixer
+  config.py                 Physics constants, player feel values, fairness limits
+  session.py                Shared GameSession loop (agents -> coordinator -> physics -> hooks)
+  main.py                   CLI entry point (interactive window or --headless run)
+  engine/
+    models.py               WorldState (+ clone_for_planning), entities, CameraState
+    physics.py              60 Hz AABB physics (coyote time, jump buffer, corner correction)
+    level_loader.py         Pydantic JSON schema validation and campaign discovery
+  agents/
+    base.py                 AdaptiveAgent ABC (propose, on_events, on_attempt_end)
+    wall_ga.py              Genetic Algorithm for walls and collapsible/sliding floors
+    spike_ts.py             Thompson Sampling for spike timing with online posterior updates
+    platform_kf_fuzzy.py    2D Kalman Filter + Fuzzy Logic for platforms and sawblades
+    stair_mcts.py           Monte Carlo Tree Search for stairs and baiting exit door
+  coordinator/
+    fairness.py             Fairness checks, conflict arbitration, non-mutating verification
+  bots/
+    bot_player.py           Automated test and training bot controller
+  ui/
+    renderer.py             Pygame renderer (2D camera, particles, screen shake, debug HUD)
+    sfx.py                  Retro sound effects generated with NumPy and pygame.mixer
 ```
 
----
+## 3. Tick Execution Order (60 Hz)
 
-## 3. Tick Execution Pipeline (`60 Hz`)
+1. `GameSession.step(player_input, dt)` clears stale events.
+2. Each `AdaptiveAgent.propose(world, dt)` returns candidate `ActionProposal` objects.
+3. `FairnessCoordinator.arbitrate_and_apply(world, proposals)` ranks proposals, checks safety margins and telegraph windows, validates reachability on `world.clone_for_planning()`, and commits approved changes.
+4. `step_world(world, player_input, dt)` advances object timers, moving platforms, sawblades, player kinematics, collisions, and death/goal checks.
+5. `agent.on_events(world, events)` delivers tick events back to agents (and `agent.on_attempt_end(world)` runs on death, goal, or manual reset).
+6. `PygameRenderer.draw(...)` renders the camera-clamped world, effects, and optional debug overlay.
 
-Every simulation step follows this exact order:
+## 4. Level Object Types
 
-```text
-[Human / Bot Input] ──► (1) Agents inspect WorldState & submit ActionProposals
-                              │
-                              ▼
-                        (2) FairnessCoordinator ranks, filters (telegraph,
-                            hitbox safety, action budget, reachability), & commits
-                              │
-                              ▼
-                        (3) step_world(world, input, DT) updates hazards,
-                            floors, platforms, saws, player physics & death/goal
-                              │
-                              ▼
-                        (4) PygameRenderer draws world, particles, shake & debug HUD
-```
+Levels in `levels/*.json` are validated by `LevelSchema` in `src/ai2dgame/engine/level_loader.py`:
 
----
-
-## 4. Object-Affordance Catalog (Level Devil Mechanics)
-
-Levels in `levels/*.json` are validated by `LevelSchema` in `engine/level_loader.py`:
-
-| Object List | Key Fields | Lifecycle / AI Manipulation |
+| Key | Fields | Behavior |
 | :--- | :--- | :--- |
-| `solids` | `x, y, w, h` | Immutable terrain blocks |
-| `floors` | `id, x, y, w, h, collapsible, slide_dx, ai_controllable` | Can crack/telegraph (`WARNING`), drop open into a pit (`OPEN`), and optionally recover |
-| `walls` | `id, x, y, w, h, min_offset_x/y, max_offset_x/y, ai_controllable` | Can telegraph and slam/shift within bounds; crushes player if pinned against solid |
+| `solids` | `x, y, w, h` | Static terrain blocks |
+| `floors` | `id, x, y, w, h, collapsible, slide_dx, recover_seconds, ai_controllable` | Can telegraph (`WARNING`) then drop open or slide horizontally before recovering |
+| `walls` | `id, x, y, w, h, min_offset_x/y, max_offset_x/y, move_speed, ai_controllable` | Telegraphs and moves within offset limits; crushes player if pinned against solid |
 | `spikes` | `id, x, y, w, h, direction, ai_controllable` | Directional (`up`, `down`, `left`, `right`); cycles `IDLE -> WARNING -> ACTIVE -> COOLDOWN` |
-| `platforms` | `id, x, y, w, h, min_x, max_x, vx, ai_controllable` | Carries player horizontally; AI modulates velocity smoothly within bounds |
-| `stairs` | `id, x, y, w, h, extended, ai_controllable` | Toggles solid/retracted after telegraph window |
-| `saws` | `id, x, y, radius, end_x, end_y, speed, ai_controllable` | Patrols along segment; AI can reverse or modulate speed |
-| `fake_blocks` | `id, x, y, w, h, kind` (`hidden` / `passable`) | Hidden blocks pop solid on upward bump; passable bridges drop the player through |
-| `goal` | `x, y, w, h, alt_anchors` | Exit door; AI can relocate it once to an `alt_anchor` after telegraphing if reachable |
+| `platforms` | `id, x, y, w, h, min_x, max_x, vx, ai_controllable` | Moves between `min_x` and `max_x` and carries player horizontally |
+| `stairs` | `id, x, y, w, h, extended, ai_controllable` | Toggles solid/retracted after telegraph delay |
+| `saws` | `id, x, y, radius, end_x, end_y, speed, ai_controllable` | Patrols along line segment; speed can be adjusted |
+| `fake_blocks` | `id, x, y, w, h, kind` | `hidden` turns solid on upward bump; `passable` looks solid until touched |
+| `goal` | `x, y, w, h, alt_anchors` | Exit door; can relocate once to an `alt_anchor` after telegraphing |
 | `checkpoints` | `id, x, y, w, h` | Updates respawn coordinates when touched |
 
----
+## 5. Physics and Camera Reference
 
-## 5. Player Physics, Camera & Kinematics
+Current constants in `src/ai2dgame/config.py`:
+- Run speed: `MAX_RUN_SPEED = 270 px/s` with separate ground and air acceleration/deceleration.
+- Coyote time: `0.09 s` grace period after stepping off a ledge.
+- Jump buffer: `0.10 s` input buffer before landing.
+- Corner correction: `6 px` horizontal nudge when clipping a ceiling edge while rising.
+- Variable jump height: releasing jump early scales upward velocity by `0.5`.
+- Jump envelope: `JUMP_VELOCITY = -560 px/s` and `GRAVITY = 1450 px/s^2` give roughly `108 px` peak height and `208 px` flat horizontal span. Keep required gaps under `150 px` and step heights under `90 px`.
+- Camera: `CameraState` tracks the player smoothly and clamps to world bounds (`1080x600` viewport).
 
-Tuned in `config.py` and `engine/physics.py` for crisp precision platforming:
-- **Horizontal Acceleration & Friction:** Separate ground and air acceleration (`GROUND_ACCEL`, `AIR_ACCEL`) up to `MAX_RUN_SPEED = 270 px/s`.
-- **Coyote Time (`0.09 s`):** Player can still jump briefly after stepping off a ledge.
-- **Jump Buffering (`0.10 s`):** Pressing jump slightly before touching ground triggers immediately on landing.
-- **Corner Correction (`6 px`):** Nudges the player past small ceiling-edge clips on upward jumps.
-- **Variable Jump Height:** Releasing jump early scales upward velocity (`JUMP_CUT_MULTIPLIER = 0.5`).
-- **2D Camera (`CameraState`):** Smoothly tracks the player and clamps to arbitrary world dimensions (`>= 1080x600`).
-- **Max Jump Envelope:** With `JUMP_VELOCITY = -560 px/s` and `GRAVITY = 1450 px/s^2`, peak jump height is `~108 px` and flat horizontal jump span is `~208 px`. Keep required gaps within `<= 150 px` and step heights within `<= 90 px`.
+## 6. Adding Levels and Agents
 
----
+To add a level:
+1. Add `levels/level_0X_name.json` matching `LevelSchema`.
+2. Run `python -m pytest -v` to validate the schema and run headless checks.
+3. Playtest with `python -m ai2dgame.main --level levels/level_0X_name.json`.
 
-## 6. How to Add a New Level or Agent
-
-### Adding a Level
-1. Create `levels/level_02_<name>.json` following `levels/level_01_intro.json`.
-2. Validate it automatically by running `python -m pytest -v` (or `load_level(...)` which runs Pydantic validation).
-3. Test interactively with `python -m ai2dgame.main --level levels/level_02_<name>.json`.
-
-### Adding or Upgrading an AI Agent
+To add or modify an agent:
 1. Subclass `AdaptiveAgent` in `src/ai2dgame/agents/`.
-2. Return `list[ActionProposal]` using only `WorldState` reads (no direct state mutation!).
-3. Register the agent in `main.py` and write unit tests in `tests/`.
+2. Return `list[ActionProposal]` from `propose` and optionally implement `on_events` / `on_attempt_end`.
+3. Register the agent in `build_default_agents()` in `src/ai2dgame/session.py` and add tests in `tests/`.
