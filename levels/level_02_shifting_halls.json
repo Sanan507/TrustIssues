@@ -1,0 +1,77 @@
+{
+  "name": "Level 02 - Shifting Halls",
+  "subtitle": "Wide corridors, sliding floors, and fake bridges.",
+  "width": 1600,
+  "height": 600,
+  "spawn": { "x": 44, "y": 466 },
+  "goal": {
+    "x": 1545,
+    "y": 252,
+    "w": 36,
+    "h": 48,
+    "alt_anchors": [
+      { "x": 1480, "y": 252 }
+    ]
+  },
+  "solids": [
+    { "x": 0, "y": 500, "w": 240, "h": 100 },
+    { "x": 350, "y": 500, "w": 230, "h": 100 },
+    { "x": 580, "y": 540, "w": 120, "h": 60 },
+    { "x": 700, "y": 470, "w": 230, "h": 130 },
+    { "x": 1180, "y": 445, "w": 150, "h": 155 },
+    { "x": 1470, "y": 300, "w": 130, "h": 300 }
+  ],
+  "floors": [
+    {
+      "id": "floor_slide_1",
+      "x": 240,
+      "y": 500,
+      "w": 110,
+      "h": 24,
+      "collapsible": false,
+      "slide_dx": -65,
+      "recover_seconds": 1.8,
+      "ai_controllable": true
+    }
+  ],
+  "fake_blocks": [
+    { "id": "fake_hidden_1", "x": 420, "y": 388, "w": 36, "h": 28, "kind": "hidden" },
+    { "id": "fake_pass_1", "x": 605, "y": 465, "w": 55, "h": 16, "kind": "passable" }
+  ],
+  "walls": [
+    {
+      "id": "wall_slam_2",
+      "x": 825,
+      "y": 325,
+      "w": 28,
+      "h": 65,
+      "min_offset_x": 0,
+      "max_offset_x": 0,
+      "min_offset_y": 0,
+      "max_offset_y": 80,
+      "move_speed": 430,
+      "ai_controllable": true
+    }
+  ],
+  "spikes": [
+    { "id": "spike_hall_1", "x": 455, "y": 482, "w": 56, "h": 18, "direction": "up", "ai_controllable": true }
+  ],
+  "platforms": [
+    { "id": "plat_hall_1", "x": 960, "y": 445, "w": 92, "h": 18, "min_x": 945, "max_x": 1165, "vx": 100, "ai_controllable": true }
+  ],
+  "stairs": [
+    { "id": "stair_hall_1", "x": 1340, "y": 395, "w": 60, "h": 16, "extended": true, "ai_controllable": true },
+    { "id": "stair_hall_2", "x": 1405, "y": 345, "w": 60, "h": 16, "extended": true, "ai_controllable": true }
+  ],
+  "saws": [
+    { "id": "saw_hall_1", "x": 1030, "y": 355, "end_x": 1140, "end_y": 355, "radius": 14, "speed": 125, "ai_controllable": true }
+  ],
+  "checkpoints": [
+    { "id": "cp_hall_1", "x": 725, "y": 430, "w": 20, "h": 40 }
+  ],
+  "taunts": [
+    "Wait, that bridge wasn't real?",
+    "The floor decided to leave.",
+    "Mind your head on that hidden block!"
+  ]
+}
