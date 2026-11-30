@@ -5,8 +5,8 @@
 Requires Python 3.12 or newer (tested on Python 3.14).
 
 ```powershell
-git clone https://github.com/Sanan507/trust-issues-ai.git
-cd trust-issues-ai
+git clone https://github.com/Sanan507/TrustIssues.git
+cd TrustIssues
 
 python -m pip install -r requirements.txt
 python -m pip install -e .

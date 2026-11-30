@@ -115,7 +115,7 @@ def run_interactive(level_path: Path | None = None) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="TrustIssues — AI-Powered 2D Ragebait Platformer")
+    parser = argparse.ArgumentParser(description="TrustIssues: AI-Powered 2D Ragebait Platformer")
     parser.add_argument("--headless", action="store_true", help="Run bot smoke simulation without UI")
     parser.add_argument("--level", type=Path, default=None, help="Optional single level JSON path")
     args = parser.parse_args()

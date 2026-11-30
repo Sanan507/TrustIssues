@@ -28,7 +28,7 @@ def _to_pg_rect(pygame_mod, rect: Rect, ox: int = 0, oy: int = 0):
 class PygameRenderer:
     """Renders the platformer world, Level Devil feedback, particles, and AI debug HUD."""
 
-    def __init__(self, width: int, height: int, title: str = "TrustIssues — AI 2D Ragebait") -> None:
+    def __init__(self, width: int, height: int, title: str = "TrustIssues") -> None:
         import pygame
 
         self.pygame = pygame
