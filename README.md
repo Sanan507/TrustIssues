@@ -4,10 +4,9 @@ CS-272 (Artificial Intelligence) semester project: a *Level Devil*-inspired 2D r
 
 ## Documentation
 
-- [ROADMAP.md](./ROADMAP.md) — Test-gated Phases 1–5 development plan and acceptance gates
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — System pipeline, object-affordance catalog, physics specs, and extension guide
-- [CONTRIBUTING.md](./CONTRIBUTING.md) — Collaborator setup, workflows, and testing guidelines
-- [PROPOSAL.md](./PROPOSAL.md) — Finalized CS-272 project proposal
+- [Roadmap](docs/ROADMAP.md) — Test-gated Phases 1–5 development plan and acceptance gates
+- [Architecture](docs/ARCHITECTURE.md) — System pipeline, object-affordance catalog, physics specs, and extension guide
+- [Contributing](docs/CONTRIBUTING.md) — Collaborator setup, workflows, and testing guidelines
 
 ## Quick Start
 

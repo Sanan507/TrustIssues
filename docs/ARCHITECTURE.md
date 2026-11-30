@@ -76,18 +76,21 @@ Levels in `levels/*.json` are validated by `LevelSchema` in `engine/level_loader
 | `platforms` | `id, x, y, w, h, min_x, max_x, vx, ai_controllable` | Carries player horizontally; AI modulates velocity smoothly within bounds |
 | `stairs` | `id, x, y, w, h, extended, ai_controllable` | Toggles solid/retracted after telegraph window |
 | `saws` | `id, x, y, radius, end_x, end_y, speed, ai_controllable` | Patrols along segment; AI can reverse or modulate speed |
+| `fake_blocks` | `id, x, y, w, h, kind` (`hidden` / `passable`) | Hidden blocks pop solid on upward bump; passable bridges drop the player through |
 | `goal` | `x, y, w, h, alt_anchors` | Exit door; AI can relocate it once to an `alt_anchor` after telegraphing if reachable |
 | `checkpoints` | `id, x, y, w, h` | Updates respawn coordinates when touched |
 
 ---
 
-## 5. Player Physics & Kinematics
+## 5. Player Physics, Camera & Kinematics
 
 Tuned in `config.py` and `engine/physics.py` for crisp precision platforming:
 - **Horizontal Acceleration & Friction:** Separate ground and air acceleration (`GROUND_ACCEL`, `AIR_ACCEL`) up to `MAX_RUN_SPEED = 270 px/s`.
 - **Coyote Time (`0.09 s`):** Player can still jump briefly after stepping off a ledge.
 - **Jump Buffering (`0.10 s`):** Pressing jump slightly before touching ground triggers immediately on landing.
+- **Corner Correction (`6 px`):** Nudges the player past small ceiling-edge clips on upward jumps.
 - **Variable Jump Height:** Releasing jump early scales upward velocity (`JUMP_CUT_MULTIPLIER = 0.5`).
+- **2D Camera (`CameraState`):** Smoothly tracks the player and clamps to arbitrary world dimensions (`>= 1080x600`).
 - **Max Jump Envelope:** With `JUMP_VELOCITY = -560 px/s` and `GRAVITY = 1450 px/s^2`, peak jump height is `~108 px` and flat horizontal jump span is `~208 px`. Keep required gaps within `<= 150 px` and step heights within `<= 90 px`.
 
 ---

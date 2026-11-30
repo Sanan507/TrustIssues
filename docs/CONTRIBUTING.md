@@ -10,7 +10,8 @@ Requires **Python 3.12+** (tested on Python 3.14).
 
 ```powershell
 # Clone repository and enter folder
-cd AI2dGame
+git clone https://github.com/Sanan507/trust-issues-ai.git
+cd trust-issues-ai
 
 # Install dependencies (or use a virtual environment)
 python -m pip install -r requirements.txt
@@ -45,7 +46,7 @@ To avoid stepping on each other's work:
 - **Levels (`levels/`):** Self-contained JSON files validated by Pydantic on load.
 
 ### Branch & PR Rules
-1. Create feature branches: `feat/<area>-<short-name>` (e.g., `feat/coordinator-astar`, `feat/level-02`).
-2. Keep `PROPOSAL.md` unchanged unless the whole team agrees to revise the submitted proposal.
+1. Create feature branches: `feat/<area>-<short-name>` (e.g., `feat/coordinator-astar`, `feat/level-03`).
+2. Follow the test gates in [docs/ROADMAP.md](./ROADMAP.md) before starting the next phase.
 3. Add or update unit tests in `tests/` for every physics, coordinator, or agent change.
 4. Ensure `python -m pytest -v` passes with `0` failures before opening or merging a Pull Request.
