@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from ai2dgame.config import DT, SCREEN_HEIGHT, SCREEN_WIDTH
-from ai2dgame.engine import HazardPhase, PlayerInput, discover_levels, load_level, step_world
+from ai2dgame.engine import FloorPhase, HazardPhase, PlayerInput, discover_levels, load_level, step_world
 from ai2dgame.ui import GameFlowController, LevelCardMeta, PygameRenderer, ScreenMode
 
 
@@ -57,6 +57,11 @@ def render_all(out_dir: Path) -> list[Path]:
             flow.active_index = idx
             if world.spikes:
                 world.spikes[0].phase = HazardPhase.ACTIVE
+            if world.walls:
+                world.walls[0].phase = HazardPhase.WARNING
+                world.walls[0].target_offset_y = world.walls[0].max_offset_y
+            if world.floors:
+                world.floors[0].phase = FloorPhase.WARNING
             for _ in range(25):
                 step_world(world, PlayerInput(move_dir=1, jump_pressed=False, jump_held=False), DT)
             step_world(world, PlayerInput(move_dir=1, jump_pressed=True, jump_held=True), DT)

@@ -30,8 +30,9 @@ src/ai2dgame/
   bots/
     bot_player.py           Automated test and training bot controller
   ui/
-    character.py            Procedural character renderer (stride/jump poses, scarf, expressions)
-    renderer.py             Pygame renderer (themed terrain, 2D camera, overlays, debug HUD)
+    character.py            Pixel-art character renderer (stride/jump poses, scarf, expressions)
+    pixel_art.py            540x300 virtual buffer helpers and pixel sprite/panel builders
+    renderer.py             2x nearest-neighbor Pygame renderer with per-object animations
     screens.py              Headless-testable screen flow controller and level card metadata
     sfx.py                  Retro sound effects generated with NumPy and pygame.mixer
     themes.py               Color palettes for the 5 starter campaign themes
