@@ -40,8 +40,22 @@ class GeneticWallAgent(AdaptiveAgent):
             dx = abs(px - wall.rect.center_x)
             dy = abs(py - wall.rect.center_y)
             if dx <= trigger_dx and dy <= 140.0 and wall.rect.x == wall.base_rect.x and wall.rect.y == wall.base_rect.y:
-                offset_x = gene.offset_x if gene else 0.0
-                offset_y = gene.offset_y if gene else max(wall.min_offset_y, -64.0)
+                if gene is not None:
+                    offset_x = gene.offset_x
+                    offset_y = gene.offset_y
+                else:
+                    offset_y = (
+                        wall.max_offset_y
+                        if abs(wall.max_offset_y) >= abs(wall.min_offset_y)
+                        else wall.min_offset_y
+                    )
+                    offset_x = 0.0
+                    if offset_y == 0.0:
+                        offset_x = (
+                            wall.max_offset_x
+                            if abs(wall.max_offset_x) >= abs(wall.min_offset_x)
+                            else wall.min_offset_x
+                        )
                 proposals.append(
                     ActionProposal(
                         agent_name=self.name,

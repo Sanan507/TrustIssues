@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 
@@ -10,7 +12,7 @@ class SoundBank:
 
     def __init__(self, enabled: bool = True) -> None:
         self.enabled = False
-        self._sounds: dict[str, object] = {}
+        self._sounds: dict[str, Any] = {}
         if not enabled:
             return
         try:
@@ -36,7 +38,6 @@ class SoundBank:
     def _tone(self, start_hz: float, end_hz: float, duration: float, volume: float):
         sample_rate = 22050
         n_samples = int(sample_rate * duration)
-        t = np.linspace(0.0, duration, n_samples, endpoint=False)
         freqs = np.linspace(start_hz, end_hz, n_samples)
         phase = 2.0 * np.pi * np.cumsum(freqs) / sample_rate
         wave = np.sign(np.sin(phase))  # crisp retro square wave

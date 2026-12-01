@@ -1,6 +1,7 @@
 {
   "name": "Level 01 - Trust Nothing",
   "subtitle": "Floors lie. Walls slam. Doors run away.",
+  "theme": "amber_crypt",
   "width": 1080,
   "height": 600,
   "spawn": { "x": 44, "y": 466 },

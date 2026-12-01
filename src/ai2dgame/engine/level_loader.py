@@ -103,6 +103,7 @@ class GoalSchema(RectSchema):
 class LevelSchema(BaseModel):
     name: str
     subtitle: str = ""
+    theme: str = "amber_crypt"
     width: int = Field(gt=0)
     height: int = Field(gt=0)
     spawn: PointSchema
@@ -154,6 +155,7 @@ def load_level(path: str | Path) -> WorldState:
         ),
         player=player,
         camera=camera,
+        theme=schema.theme,
         static_solids=[_to_rect(s) for s in schema.solids],
         floors=[
             FloorSegmentState(

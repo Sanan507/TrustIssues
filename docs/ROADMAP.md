@@ -17,21 +17,21 @@ Deliverables:
 Test Gate:
 - `tests/test_smoke.py`, `tests/test_phase1_engine.py`, and `tests/test_pre_phase2_architecture.py` pass (`16/16`).
 
-## Phase 2: Game UI, Visual Polish, and Level Physics Tuning (Next)
+## Phase 2: Game UI, Visual Polish, and Level Physics Tuning (Completed - 21/21 tests)
 
 Goal: Make the game look, feel, and play well for human players before building advanced AI planners.
 
 Deliverables:
-- Game screens and menus: title screen, level select, pause menu (`Esc`), level-clear screen, and campaign victory screen.
-- Visual upgrade: better terrain tile styling/bevels, distinct trap telegraphs, door animations, animated player pose (stride, jump/fall, death), clean HUD layout, and per-level color palettes.
-- Level physics tuning: refine jump arc, gravity curve, platform carry edge cases, forgiving spike/saw hitboxes, and playtest-tuned layouts in `level_01_intro.json` and `level_02_shifting_halls.json`.
+- Game screens and menus: title screen, level select, pause menu (`Esc`), level-clear screen, and campaign victory screen (`GameFlowController`).
+- Visual upgrade: themed terrain blocks with brick seams and bevels, parallax pillars, ambient dust motes, glowing exit doors, distinct trap telegraphs, animated hooded adventurer (`CharacterRenderer` with stride/jump/fall poses, scarf physics, blink, and alarmed expression), clean top HUD bar, and 5 level themes (`amber_crypt`, `cobalt_vault`, `crimson_forge`, `emerald_ruins`, `obsidian_citadel`).
+- Level physics and campaign: forgiving 4 px inset spike hitboxes (`SPIKE_HITBOX_INSET_PX`) and a 5-level starter campaign (`level_01_intro.json` through `level_05_trust_gauntlet.json`), extensible as more levels are added later.
 
 Test Gate:
-- UI state machine tests pass (title, play, pause, level clear, victory transitions).
-- Physics feel and hitbox tolerance tests pass across all levels.
-- All Phase 1 tests continue to pass.
+- UI state machine tests pass (title, level select, play, pause, level clear, victory transitions).
+- Offscreen Pygame rendering tests cover all 5 levels, character poses, and all screen modes.
+- Forgiving spike hitbox and downward crusher auto-proposal tests pass alongside all Phase 1 tests (`21/21`).
 
-## Phase 3: Physics-Aware A* + RRT Fairness Coordinator and Smart Bot
+## Phase 3: Physics-Aware A* + RRT Fairness Coordinator and Smart Bot (Next)
 
 Goal: Replace the stub in `FairnessCoordinator.verify_feasible_path` with real jump-physics reachability checks and add an A* bot player.
 

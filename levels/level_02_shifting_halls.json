@@ -1,6 +1,7 @@
 {
   "name": "Level 02 - Shifting Halls",
   "subtitle": "Wide corridors, sliding floors, and fake bridges.",
+  "theme": "cobalt_vault",
   "width": 1600,
   "height": 600,
   "spawn": { "x": 44, "y": 466 },

@@ -1,0 +1,102 @@
+{
+  "name": "Level 03 - Crusher Foundry",
+  "subtitle": "Twin slam walls, molten saws, and impatient stairs.",
+  "theme": "crimson_forge",
+  "width": 1720,
+  "height": 600,
+  "spawn": { "x": 44, "y": 466 },
+  "goal": {
+    "x": 1650,
+    "y": 262,
+    "w": 36,
+    "h": 48,
+    "alt_anchors": [
+      { "x": 1560, "y": 262 }
+    ]
+  },
+  "solids": [
+    { "x": 0, "y": 500, "w": 230, "h": 100 },
+    { "x": 314, "y": 500, "w": 246, "h": 100 },
+    { "x": 560, "y": 475, "w": 320, "h": 125 },
+    { "x": 1240, "y": 455, "w": 160, "h": 145 },
+    { "x": 1545, "y": 310, "w": 175, "h": 290 },
+    { "x": 1565, "y": 190, "w": 110, "h": 24 }
+  ],
+  "floors": [
+    {
+      "id": "floor_foundry_1",
+      "x": 230,
+      "y": 500,
+      "w": 84,
+      "h": 24,
+      "collapsible": true,
+      "recover_seconds": 1.6,
+      "ai_controllable": true
+    },
+    {
+      "id": "floor_foundry_slide",
+      "x": 880,
+      "y": 475,
+      "w": 100,
+      "h": 24,
+      "collapsible": false,
+      "slide_dx": -55,
+      "recover_seconds": 1.8,
+      "ai_controllable": true
+    }
+  ],
+  "fake_blocks": [
+    { "id": "fake_foundry_hidden", "x": 345, "y": 388, "w": 36, "h": 28, "kind": "hidden" }
+  ],
+  "walls": [
+    {
+      "id": "wall_foundry_1",
+      "x": 665,
+      "y": 325,
+      "w": 28,
+      "h": 65,
+      "min_offset_x": 0,
+      "max_offset_x": 0,
+      "min_offset_y": 0,
+      "max_offset_y": 85,
+      "move_speed": 430,
+      "ai_controllable": true
+    },
+    {
+      "id": "wall_foundry_2",
+      "x": 785,
+      "y": 325,
+      "w": 28,
+      "h": 65,
+      "min_offset_x": 0,
+      "max_offset_x": 0,
+      "min_offset_y": 0,
+      "max_offset_y": 85,
+      "move_speed": 430,
+      "ai_controllable": true
+    }
+  ],
+  "spikes": [
+    { "id": "spike_foundry_1", "x": 395, "y": 482, "w": 56, "h": 18, "direction": "up", "ai_controllable": true },
+    { "id": "spike_foundry_ceil", "x": 1595, "y": 214, "w": 48, "h": 18, "direction": "down", "ai_controllable": true }
+  ],
+  "platforms": [
+    { "id": "plat_foundry_1", "x": 1010, "y": 455, "w": 96, "h": 18, "min_x": 995, "max_x": 1225, "vx": 105, "ai_controllable": true }
+  ],
+  "stairs": [
+    { "id": "stair_foundry_1", "x": 1410, "y": 405, "w": 60, "h": 16, "extended": true, "ai_controllable": true },
+    { "id": "stair_foundry_2", "x": 1475, "y": 355, "w": 60, "h": 16, "extended": true, "ai_controllable": true }
+  ],
+  "saws": [
+    { "id": "saw_foundry_1", "x": 1040, "y": 365, "end_x": 1140, "end_y": 365, "radius": 14, "speed": 120, "ai_controllable": true },
+    { "id": "saw_foundry_2", "x": 1160, "y": 335, "end_x": 1240, "end_y": 335, "radius": 14, "speed": 130, "ai_controllable": true }
+  ],
+  "checkpoints": [
+    { "id": "cp_foundry_1", "x": 585, "y": 435, "w": 20, "h": 40 }
+  ],
+  "taunts": [
+    "Forged in pure betrayal.",
+    "Two walls are better than one.",
+    "Mind the molten ceiling!"
+  ]
+}

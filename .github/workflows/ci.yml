@@ -23,6 +23,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install -e . --no-deps
+      - name: Lint with ruff
+        run: python -m ruff check src tests scripts
+      - name: Typecheck with pyright
+        run: python -m pyright
       - name: Run pytest gate
         run: python -m pytest -v
       - name: Run headless smoke check

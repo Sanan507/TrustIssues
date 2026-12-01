@@ -30,8 +30,11 @@ src/ai2dgame/
   bots/
     bot_player.py           Automated test and training bot controller
   ui/
-    renderer.py             Pygame renderer (2D camera, particles, screen shake, debug HUD)
+    character.py            Procedural character renderer (stride/jump poses, scarf, expressions)
+    renderer.py             Pygame renderer (themed terrain, 2D camera, overlays, debug HUD)
+    screens.py              Headless-testable screen flow controller and level card metadata
     sfx.py                  Retro sound effects generated with NumPy and pygame.mixer
+    themes.py               Color palettes for the 5 starter campaign themes
 ```
 
 ## 3. Tick Execution Order (60 Hz)
@@ -43,9 +46,9 @@ src/ai2dgame/
 5. `agent.on_events(world, events)` delivers tick events back to agents (and `agent.on_attempt_end(world)` runs on death, goal, or manual reset).
 6. `PygameRenderer.draw(...)` renders the camera-clamped world, effects, and optional debug overlay.
 
-## 4. Level Object Types
+## 4. Level Object Types and Campaign
 
-Levels in `levels/*.json` are validated by `LevelSchema` in `src/ai2dgame/engine/level_loader.py`:
+The starter campaign ships with 5 levels (`levels/level_01_*.json` through `levels/level_05_*.json`) and automatically discovers additional `level_*.json` files added later. Levels are validated by `LevelSchema` in `src/ai2dgame/engine/level_loader.py` and accept a `theme` key (`amber_crypt`, `cobalt_vault`, `crimson_forge`, `emerald_ruins`, or `obsidian_citadel`).
 
 | Key | Fields | Behavior |
 | :--- | :--- | :--- |

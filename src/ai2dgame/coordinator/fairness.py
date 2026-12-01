@@ -54,15 +54,18 @@ class FairnessCoordinator:
     def _check_proposal_safety(self, world: WorldState, proposal: ActionProposal) -> VerificationResult:
         player_rect = world.player.rect
 
-        if proposal.action_type in {
-            "trigger_spike",
-            "shift_wall",
-            "collapse_floor",
-            "toggle_stair",
-            "bait_door",
-        }:
-            if proposal.telegraph_seconds < MIN_TELEGRAPH_SECONDS:
-                return VerificationResult(False, "insufficient_telegraph_window")
+        if (
+            proposal.action_type
+            in {
+                "trigger_spike",
+                "shift_wall",
+                "collapse_floor",
+                "toggle_stair",
+                "bait_door",
+            }
+            and proposal.telegraph_seconds < MIN_TELEGRAPH_SECONDS
+        ):
+            return VerificationResult(False, "insufficient_telegraph_window")
 
         if proposal.action_type == "trigger_spike":
             spike = next((s for s in world.spikes if s.entity_id == proposal.target_id), None)

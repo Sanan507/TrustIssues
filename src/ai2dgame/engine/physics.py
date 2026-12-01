@@ -20,12 +20,14 @@ from ai2dgame.config import (
     MAX_FALL_SPEED,
     MAX_RUN_SPEED,
     RESPAWN_DELAY_SECONDS,
+    SPIKE_HITBOX_INSET_PX,
 )
 from ai2dgame.engine.models import (
     FloorPhase,
     HazardPhase,
     PlayerInput,
     Rect,
+    SpikeState,
     WorldEvent,
     WorldState,
 )
@@ -35,6 +37,20 @@ def _move_toward(current: float, target: float, max_delta: float) -> float:
     if current < target:
         return min(current + max_delta, target)
     return max(current - max_delta, target)
+
+
+def _spike_lethal_rect(spike: SpikeState) -> Rect:
+    """Return a slightly inset hitbox for spikes so visual edge grazes feel fair."""
+    r = spike.rect
+    inset_x = min(SPIKE_HITBOX_INSET_PX, max(0.0, (r.width - 4.0) * 0.5))
+    inset_y = min(SPIKE_HITBOX_INSET_PX, max(0.0, (r.height - 4.0) * 0.5))
+    if spike.direction == "up":
+        return Rect(r.x + inset_x, r.y + inset_y, max(4.0, r.width - 2.0 * inset_x), max(4.0, r.height - inset_y))
+    if spike.direction == "down":
+        return Rect(r.x + inset_x, r.y, max(4.0, r.width - 2.0 * inset_x), max(4.0, r.height - inset_y))
+    if spike.direction == "left":
+        return Rect(r.x + inset_x, r.y + inset_y, max(4.0, r.width - inset_x), max(4.0, r.height - 2.0 * inset_y))
+    return Rect(r.x, r.y + inset_y, max(4.0, r.width - inset_x), max(4.0, r.height - 2.0 * inset_y))
 
 
 def collect_solid_rects(world: WorldState) -> list[Rect]:
@@ -395,9 +411,9 @@ def step_world(world: WorldState, player_input: PlayerInput, dt: float) -> None:
         _kill_player(world, "fell_into_pit")
         return
 
-    # Active spike collision
+    # Active spike collision (with forgiving inset hitbox)
     for spike in world.spikes:
-        if spike.phase == HazardPhase.ACTIVE and player.rect.intersects(spike.rect):
+        if spike.phase == HazardPhase.ACTIVE and player.rect.intersects(_spike_lethal_rect(spike)):
             _kill_player(world, "impaled_by_spike")
             return
 

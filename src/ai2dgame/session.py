@@ -14,7 +14,14 @@ from ai2dgame.agents import (
     WallGene,
 )
 from ai2dgame.coordinator import FairnessCoordinator
-from ai2dgame.engine import PlayerInput, WorldEvent, WorldState, load_level, reset_player_to_spawn, step_world
+from ai2dgame.engine import (
+    PlayerInput,
+    WorldEvent,
+    WorldState,
+    load_level,
+    reset_player_to_spawn,
+    step_world,
+)
 
 
 def build_default_agents() -> tuple[AdaptiveAgent, ...]:

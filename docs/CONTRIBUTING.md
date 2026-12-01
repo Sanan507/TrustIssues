@@ -17,14 +17,27 @@ Windows note: if `pytest` is not on your `PATH`, run `python -m pytest -v`.
 ## 2. Common Commands
 
 ```powershell
-# Run all tests
+# Run lint, typecheck, and all tests
+python -m ruff check src tests scripts
+python -m pyright
 python -m pytest -v
 
 # Run headless bot simulation
 python -m ai2dgame.main --headless
 
-# Launch interactive window
+# Launch interactive window (F5 reloads the active level JSON)
 python -m ai2dgame.main
+```
+
+Optional local pre-push hook (Linux/macOS/Git Bash):
+```sh
+cat <<'EOF' > .git/hooks/pre-push
+#!/bin/sh
+set -e
+python -m ruff check src tests scripts
+python -m pytest -q
+EOF
+chmod +x .git/hooks/pre-push
 ```
 
 ## 3. Code Ownership Boundaries

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Literal
 
 
@@ -53,7 +53,7 @@ class Rect:
         return Rect(self.x, self.y, self.width, self.height)
 
 
-class HazardPhase(str, Enum):
+class HazardPhase(StrEnum):
     """Lifecycle phase for telegraph-enforced traps."""
 
     IDLE = "idle"
@@ -62,7 +62,7 @@ class HazardPhase(str, Enum):
     COOLDOWN = "cooldown"
 
 
-class FloorPhase(str, Enum):
+class FloorPhase(StrEnum):
     """Lifecycle phase for collapsible/splitting floor segments."""
 
     SOLID = "solid"
@@ -303,6 +303,7 @@ class WorldState:
     checkpoints: list[CheckpointState] = field(default_factory=list)
     fake_blocks: list[FakeBlockState] = field(default_factory=list)
     camera: CameraState = field(default_factory=CameraState)
+    theme: str = "amber_crypt"
     taunts: list[str] = field(default_factory=list)
     events: list[WorldEvent] = field(default_factory=list)
     elapsed_time: float = 0.0
@@ -463,6 +464,7 @@ class WorldState:
                 viewport_w=self.camera.viewport_w,
                 viewport_h=self.camera.viewport_h,
             ),
+            theme=self.theme,
             taunts=self.taunts,
             events=[],
             elapsed_time=self.elapsed_time,

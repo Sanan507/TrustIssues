@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
-
-SRC_DIR = Path(__file__).resolve().parents[1] / "src"
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
 
 from ai2dgame.agents import ThompsonSamplingSpikeAgent
 from ai2dgame.config import DT, MIN_TELEGRAPH_SECONDS, RESPAWN_DELAY_SECONDS
