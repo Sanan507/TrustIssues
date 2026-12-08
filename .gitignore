@@ -4,11 +4,14 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
-snapshots/
+*.egg-info/
 dist/
 build/
-*.egg-info/
 .vscode/
 .idea/
+save_data.json
+.DS_Store
+Thumbs.db

@@ -1,0 +1,418 @@
+"""Main Pygame application controller tying screens, gameplay, HUD, and transitions together."""
+
+from __future__ import annotations
+
+import pygame
+
+from .assets import AssetManager
+from .audio import AudioManager
+from .config import FIXED_DT, FPS, VIEWPORT_H, VIEWPORT_W
+from .director import TrapDirector
+from .game_state import GameState
+from .storage import LocalStorage
+from .ui import (
+    AIDebugOverlay,
+    GameHUD,
+    PauseOverlay,
+    ShatterTransition,
+    StoryIntroScreen,
+    TitleScreen,
+    VictoryScreen,
+)
+
+
+class TrustIssuesApp:
+    """Interactive and headless game application for Trust-Issues."""
+
+    def __init__(
+        self,
+        headless: bool = False,
+        start_level: int | None = None,
+        bot_enabled: bool = False,
+        storage: LocalStorage | None = None,
+    ) -> None:
+        self.headless = headless
+        if not pygame.get_init():
+            pygame.init()
+        if not pygame.font.get_init():
+            pygame.font.init()
+
+        if headless:
+            self.window: pygame.Surface | None = None
+            self.canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+        else:
+            self.window = pygame.display.set_mode((VIEWPORT_W, VIEWPORT_H), pygame.RESIZABLE)
+            pygame.display.set_caption("Trust-Issues")
+            self.canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+
+        self.assets = AssetManager(headless=headless)
+        self.audio = AudioManager(headless=headless)
+        self.game_state = GameState(storage=storage, audio=self.audio)
+        self.shatter = ShatterTransition(audio=self.audio)
+
+        self.mode: str = "title"  # "title" | "story" | "play" | "victory"
+        self.paused: bool = False
+        self.running: bool = True
+
+        self.director: TrapDirector | None = None
+        self.hud: GameHUD | None = None
+        self.debug_overlay = AIDebugOverlay(
+            self.game_state,
+            on_bot_toggle=self._toggle_bot,
+            on_replan=self._replan_current,
+        )
+        self.pause_overlay = PauseOverlay(
+            self.game_state,
+            self.audio,
+            on_resume=self._resume_play,
+            on_restart=self._restart_stage,
+            on_select_level=self._start_level_from_select,
+            on_main_menu=self.go_to_title,
+        )
+        self.title_screen = TitleScreen(
+            self.game_state,
+            self.audio,
+            on_play_new=self._start_new_run,
+            on_continue=self._continue_run,
+            on_select_level=self._start_level_from_select,
+            on_story=self._open_story_from_title,
+        )
+        self.story_screen = StoryIntroScreen(
+            self.game_state,
+            self.audio,
+            on_finish=self._finish_story,
+        )
+        self.victory_screen = VictoryScreen(
+            self.game_state,
+            self.audio,
+            on_play_again=lambda: self._start_new_run(play_story=False),
+            on_select_level=self._start_level_from_select,
+            on_main_menu=self.go_to_title,
+        )
+
+        self._prev_jump_held: bool = False
+        self._prev_dash_held: bool = False
+
+        if bot_enabled:
+            self.game_state.set_bot_player_enabled(True)
+        if start_level is not None:
+            self._start_level_from_select(start_level)
+
+    # ------------------------------------------------------------------
+    # NAVIGATION & ACTIONS
+    # ------------------------------------------------------------------
+    def go_to_title(self) -> None:
+        self.game_state.is_running_timer = False
+        self.paused = False
+        self.pause_overlay.visible = False
+        if self.hud is not None:
+            self.hud.cleanup()
+            self.hud = None
+        self.director = None
+        self.mode = "title"
+        self.title_screen.refresh()
+
+    def _start_new_run(self, play_story: bool = True) -> None:
+        self.game_state.prepare_new_run(play_story=play_story)
+        if play_story:
+            self.mode = "story"
+            self.story_screen.show_beat(0)
+        else:
+            self.load_level(1, use_shatter=False)
+
+    def _continue_run(self) -> None:
+        dest, lvl = self.game_state.prepare_continue_run()
+        if dest == "story":
+            self.mode = "story"
+            self.story_screen.show_beat(0)
+        else:
+            self.load_level(lvl, use_shatter=False)
+
+    def _open_story_from_title(self) -> None:
+        self.game_state.is_running_timer = False
+        self.game_state.story_return_to_title = True
+        self.mode = "story"
+        self.story_screen.show_beat(0)
+
+    def _finish_story(self) -> None:
+        if self.game_state.story_return_to_title:
+            self.go_to_title()
+        else:
+            self.game_state.is_running_timer = True
+            self.game_state.stage_intro_pending = True
+            self.load_level(1, use_shatter=False)
+
+    def _start_level_from_select(self, lvl: int) -> None:
+        target = self.game_state.prepare_level_from_select(lvl)
+        self.load_level(target, use_shatter=False)
+
+    def _restart_stage(self) -> None:
+        if self.game_state.is_transitioning or self.director is None:
+            return
+        self.paused = False
+        self.pause_overlay.visible = False
+        self.game_state.clear_temp_gears()
+        self.game_state.level_elapsed_time = 0.0
+        self.game_state.stage_intro_pending = False
+        self.game_state.record_death()
+        self.load_level(self.game_state.current_level, use_shatter=False)
+
+    def _resume_play(self) -> None:
+        self.paused = False
+        self.pause_overlay.close()
+
+    def _toggle_ai_debug(self) -> None:
+        self.audio.play_sfx("button", 0.04, -2.0)
+        self.game_state.set_ai_debug_enabled(not self.game_state.ai_debug_enabled)
+
+    def _toggle_bot(self) -> None:
+        self.audio.play_sfx("button", 0.04, -3.0)
+        new_val = not self.game_state.bot_player_enabled
+        self.game_state.set_bot_player_enabled(new_val)
+        if self.director is not None:
+            self.director.on_bot_player_toggled(new_val)
+
+    def _replan_current(self) -> None:
+        if (
+            not self.game_state.is_transitioning
+            and self.director is not None
+            and not self.director.player.is_dead
+        ):
+            self.audio.play_sfx("rewind", 0.04)
+            self.director.plan_collective_ambush(False)
+
+    def load_level(self, lvl: int, use_shatter: bool = True) -> None:
+        def _swap() -> pygame.Surface:
+            self.paused = False
+            self.pause_overlay.visible = False
+            self.game_state.begin_level(lvl)
+            self.game_state.stage_intro_pending = True
+            if self.hud is not None:
+                self.hud.cleanup()
+            self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets)
+            self.director.on_level_cleared.append(self._on_stage_cleared)
+            self.hud = GameHUD(
+                self.game_state,
+                on_ai_toggle=self._toggle_ai_debug,
+                on_retry=self._restart_stage,
+                on_pause=self._open_pause,
+            )
+            self.mode = "play"
+            self.render_to_canvas()
+            return self.canvas.copy()
+
+        if use_shatter and not self.headless:
+            self.game_state.is_transitioning = True
+            self.render_to_canvas()
+            old_surf = self.canvas.copy()
+            self.shatter.start(
+                old_surf,
+                on_swap=_swap,
+                on_done=lambda: setattr(self.game_state, "is_transitioning", False),
+            )
+        else:
+            _swap()
+
+    def _on_stage_cleared(self) -> None:
+        if self.game_state.is_transitioning:
+            return
+        outcome = self.game_state.complete_current_level()
+        if outcome == "next_level":
+            self.load_level(self.game_state.current_level + 1, use_shatter=True)
+        else:
+
+            def _to_victory() -> pygame.Surface:
+                if self.hud is not None:
+                    self.hud.cleanup()
+                    self.hud = None
+                self.director = None
+                self.mode = "victory"
+                self.render_to_canvas()
+                return self.canvas.copy()
+
+            if self.headless:
+                _to_victory()
+            else:
+                self.game_state.is_transitioning = True
+                self.render_to_canvas()
+                old_surf = self.canvas.copy()
+                self.shatter.start(
+                    old_surf,
+                    on_swap=_to_victory,
+                    on_done=lambda: setattr(self.game_state, "is_transitioning", False),
+                )
+
+    def _open_pause(self) -> None:
+        if self.game_state.is_transitioning or self.mode != "play":
+            return
+        self.paused = True
+        self.pause_overlay.open()
+
+    # ------------------------------------------------------------------
+    # COORDINATE MAPPING & INPUT
+    # ------------------------------------------------------------------
+    def _window_to_canvas(self, pos: tuple[int, int]) -> tuple[int, int]:
+        if self.window is None:
+            return pos
+        ww, wh = self.window.get_size()
+        scale = min(ww / VIEWPORT_W, wh / VIEWPORT_H)
+        dw = VIEWPORT_W * scale
+        dh = VIEWPORT_H * scale
+        ox = (ww - dw) * 0.5
+        oy = (wh - dh) * 0.5
+        if scale <= 1e-6:
+            return (0, 0)
+        return (int((pos[0] - ox) / scale), int((pos[1] - oy) / scale))
+
+    def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.QUIT:
+            self.running = False
+            return
+
+        mpos = self._window_to_canvas(pygame.mouse.get_pos())
+        if self.shatter.active:
+            return
+
+        if self.mode == "title":
+            self.title_screen.handle_event(event, mpos)
+        elif self.mode == "story":
+            self.story_screen.handle_event(event, mpos)
+        elif self.mode == "victory":
+            self.victory_screen.handle_event(event, mpos)
+        elif self.mode == "play":
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_F3, pygame.K_TAB) and not self.game_state.is_transitioning:
+                    self._toggle_ai_debug()
+                    return
+                if event.key in (pygame.K_ESCAPE, pygame.K_p) and not self.game_state.is_transitioning:
+                    if self.pause_overlay.level_select.visible:
+                        self.pause_overlay.level_select.visible = False
+                    elif self.paused:
+                        self._resume_play()
+                    else:
+                        self._open_pause()
+                    return
+                if not self.paused and not self.game_state.is_transitioning:
+                    if event.key == pygame.K_b:
+                        self._toggle_bot()
+                        return
+                    if event.key == pygame.K_r:
+                        self._restart_stage()
+                        return
+
+            if self.paused:
+                self.pause_overlay.handle_event(event, mpos)
+                return
+            if self.hud is not None and self.hud.handle_event(event, mpos):
+                return
+            if self.debug_overlay.handle_event(event, mpos):
+                return
+
+    def step(self, dt: float) -> None:
+        mpos = self._window_to_canvas(pygame.mouse.get_pos()) if not self.headless else (0, 0)
+        self.shatter.update(dt)
+
+        if self.mode == "title":
+            self.title_screen.update(dt, mpos)
+        elif self.mode == "story":
+            self.story_screen.update(dt, mpos)
+        elif self.mode == "victory":
+            self.victory_screen.update(mpos)
+        elif self.mode == "play":
+            self.game_state.tick_timer(dt, self.paused)
+            if self.paused:
+                self.pause_overlay.update(mpos)
+                return
+
+            keys = pygame.key.get_pressed() if not self.headless else ()
+            if keys:
+                move = 0.0
+                if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+                    move -= 1.0
+                if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+                    move += 1.0
+                jump_held = bool(keys[pygame.K_SPACE] or keys[pygame.K_w] or keys[pygame.K_UP])
+                dash_held = bool(
+                    keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT] or keys[pygame.K_k] or keys[pygame.K_x]
+                )
+            else:
+                move = 0.0
+                jump_held = False
+                dash_held = False
+
+            jump_just_pressed = jump_held and not self._prev_jump_held
+            jump_just_released = (not jump_held) and self._prev_jump_held
+            dash_just_pressed = dash_held and not self._prev_dash_held
+            self._prev_jump_held = jump_held
+            self._prev_dash_held = dash_held
+
+            if self.director is not None and not self.shatter.active:
+                self.director.step(dt, move, jump_just_pressed, jump_just_released, dash_just_pressed)
+
+            if self.hud is not None:
+                dismiss = abs(move) > 0.1 or jump_just_pressed or dash_just_pressed
+                self.hud.update(dt, mpos, dismiss)
+            self.debug_overlay.update(mpos)
+
+    def render_to_canvas(self) -> pygame.Surface:
+        self.canvas.fill((20, 25, 36))
+        if self.mode == "title":
+            self.title_screen.render(self.canvas, self.assets)
+        elif self.mode == "story":
+            self.story_screen.render(self.canvas, self.assets)
+        elif self.mode == "victory":
+            self.victory_screen.render(self.canvas, self.assets)
+        elif self.mode == "play" and self.director is not None:
+            self.director.render(self.canvas)
+            self.debug_overlay.render_world_vectors(self.canvas, self.director)
+            if self.hud is not None:
+                self.hud.render(self.canvas, self.assets)
+            self.debug_overlay.render_card(self.canvas, self.director, self.assets)
+            if self.paused:
+                self.pause_overlay.render(self.canvas, self.assets)
+
+        if self.shatter.active:
+            self.shatter.render(self.canvas)
+        return self.canvas
+
+    def present(self) -> None:
+        if self.window is None:
+            return
+        self.render_to_canvas()
+        ww, wh = self.window.get_size()
+        if (ww, wh) == (VIEWPORT_W, VIEWPORT_H):
+            self.window.blit(self.canvas, (0, 0))
+        else:
+            scale = min(ww / VIEWPORT_W, wh / VIEWPORT_H)
+            dw = max(1, int(round(VIEWPORT_W * scale)))
+            dh = max(1, int(round(VIEWPORT_H * scale)))
+            scaled = pygame.transform.smoothscale(self.canvas, (dw, dh))
+            self.window.fill((12, 14, 20))
+            self.window.blit(scaled, ((ww - dw) // 2, (wh - dh) // 2))
+        pygame.display.flip()
+
+    def run_interactive(self) -> None:
+        clock = pygame.time.Clock()
+        accum = 0.0
+        while self.running:
+            frame_dt = min(0.05, clock.tick(FPS) / 1000.0)
+            for event in pygame.event.get():
+                self.handle_event(event)
+            accum += frame_dt
+            while accum >= FIXED_DT:
+                self.step(FIXED_DT)
+                accum -= FIXED_DT
+            self.present()
+        pygame.quit()
+
+    def run_headless_sim(self, ticks: int = 240) -> dict[str, object]:
+        """Run deterministic fixed-dt simulation without opening a display window."""
+        for _ in range(ticks):
+            self.step(FIXED_DT)
+        telemetry = self.director.get_debug_telemetry() if self.director is not None else {}
+        return {
+            "mode": self.mode,
+            "level": self.game_state.current_level,
+            "deaths": self.game_state.deaths,
+            "telemetry": telemetry,
+        }

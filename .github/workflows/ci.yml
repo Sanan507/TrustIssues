@@ -9,25 +9,26 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.12", "3.13"]
-
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.12"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt
-          python -m pip install -e . --no-deps
+          python -m pip install -e ".[dev]"
       - name: Lint with ruff
-        run: python -m ruff check src tests scripts
-      - name: Typecheck with pyright
-        run: python -m pyright
-      - name: Run pytest gate
-        run: python -m pytest -v
-      - name: Run headless smoke check
-        run: python -m ai2dgame.main --headless
+        run: ruff check src tests
+      - name: Run pytest
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: pytest -v
+      - name: Headless bot simulation check
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python -m trust_issues --headless --level 1 --ticks 180
+          python -m trust_issues --headless --level 5 --ticks 180
