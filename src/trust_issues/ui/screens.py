@@ -27,7 +27,7 @@ from ..config import (
 )
 from ..game_state import KEY_ACTION_LABELS, format_key_name
 from ..math_utils import clampi
-from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
+from .widgets import Button, draw_glass_panel, draw_hero_title, draw_outlined_text, wrap_text
 
 if TYPE_CHECKING:
     from ..assets import AssetManager
@@ -278,6 +278,25 @@ class LevelSelectModal:
                 badge_txt, badge_col = "LOCKED", (143, 148, 166)
 
             draw_glass_panel(surface, crect, c_bg, c_br, radius=8)
+
+            # Thin stage-theme accent strip along top edge previewing each chamber's mood
+            theme_colors = {
+                1: (224, 174, 86),
+                2: (71, 204, 173),
+                3: (118, 152, 208),
+                4: (232, 134, 68),
+                5: (192, 118, 240),
+                6: (88, 202, 156),
+            }
+            tc = theme_colors.get(lvl, (214, 173, 76))
+            if not is_unlocked:
+                tc = (76, 84, 102)
+            pygame.draw.rect(
+                surface,
+                tc,
+                pygame.Rect(crect.x + 12, crect.y + 1, crect.w - 24, 3),
+                border_radius=2,
+            )
 
             surface.blit(
                 f_num.render(f"Stage {lvl}", True, GOLD_ACCENT if is_unlocked else (148, 153, 168)),
@@ -1109,46 +1128,48 @@ class TitleScreen:
             font_size=14,
         )
         self.continue_btn = Button(
-            pygame.Rect(self.card_rect.centerx - 210, self.card_rect.y + 292, 200, 44),
+            pygame.Rect(self.card_rect.centerx - 216, 388, 208, 48),
             "Continue",
             self._click_continue,
             style="gold",
             font_size=17,
         )
         self.play_btn = Button(
-            pygame.Rect(self.card_rect.centerx + 10, self.card_rect.y + 292, 200, 44),
+            pygame.Rect(self.card_rect.centerx + 8, 388, 208, 48),
             "Play Now",
             self._click_play,
             style="gold",
             font_size=17,
         )
 
-        sec_y = self.card_rect.y + 356
-        btn_w = 176
-        btn_gap = 16
-        start_x = self.card_rect.x + 65
+        sec_y = 454
+        btn_w = 152
+        btn_gap = 14
+        row_w = btn_w * 3 + btn_gap * 2
+        start_x = (VIEWPORT_W - row_w) // 2
         self.stages_btn = Button(
-            pygame.Rect(start_x, sec_y, btn_w, 38),
+            pygame.Rect(start_x, sec_y, btn_w, 40),
             "Stages",
             self._open_levels,
             style="glass",
             font_size=14,
         )
         self.story_btn = Button(
-            pygame.Rect(start_x + (btn_w + btn_gap), sec_y, btn_w, 38),
+            pygame.Rect(start_x + (btn_w + btn_gap), sec_y, btn_w, 40),
             "Story",
             self._click_story,
             style="glass",
             font_size=14,
         )
         self.exit_btn = Button(
-            pygame.Rect(start_x + 2 * (btn_w + btn_gap), sec_y, btn_w, 38),
+            pygame.Rect(start_x + 2 * (btn_w + btn_gap), sec_y, btn_w, 40),
             "Exit",
             self._click_exit,
             style="danger",
             font_size=14,
         )
 
+        self._vignette_surf: pygame.Surface | None = None
         self.refresh()
 
     def refresh(self) -> None:
@@ -1161,11 +1182,11 @@ class TitleScreen:
                 else self.game_state.unlocked_level
             )
             self.continue_btn.text = f"Continue (Stage {stage})"
-            self.continue_btn.rect.x = self.card_rect.centerx - 210
-            self.play_btn.rect.x = self.card_rect.centerx + 10
+            self.continue_btn.rect = pygame.Rect(self.card_rect.centerx - 216, 388, 208, 48)
+            self.play_btn.rect = pygame.Rect(self.card_rect.centerx + 8, 388, 208, 48)
             self.play_btn.text = "New Game"
         else:
-            self.play_btn.rect.x = self.card_rect.centerx - 100
+            self.play_btn.rect = pygame.Rect(self.card_rect.centerx - 120, 388, 240, 50)
             self.play_btn.text = "Play Now"
         self.settings_modal.refresh()
 
@@ -1321,40 +1342,81 @@ class TitleScreen:
                 center_x = effect["x"] + count * 17
                 surface.blit(spike, spike.get_rect(midbottom=(center_x, effect["y"] + 2)))
 
+    def _get_vignette(self) -> pygame.Surface:
+        if self._vignette_surf is not None:
+            return self._vignette_surf
+        # Build silky smooth low-res atmospheric glow + vignette and upscale smoothly (zero hard edges!)
+        gw, gh = 96, 54
+        low = pygame.Surface((gw, gh), pygame.SRCALPHA)
+        for yy in range(gh):
+            ny = (yy + 0.5) / gh
+            for xx in range(gw):
+                nx = (xx + 0.5) / gw
+                # Soft warm golden halo behind Vault Crest (cx=0.5, cy=0.21)
+                gx = (nx - 0.5) / 0.24
+                gy = (ny - 0.21) / 0.26
+                gd = max(0.0, 1.0 - (gx * gx + gy * gy))
+                halo_a = int(gd * gd * 58)
+                # Smooth elliptical edge vignette
+                ex = (nx - 0.5) / 0.58
+                ey = (ny - 0.44) / 0.62
+                ed = math.sqrt(ex * ex + ey * ey)
+                vig_t = max(0.0, min(1.0, (ed - 0.35) / 0.78))
+                vig_a = int(vig_t * vig_t * 145)
+                # Gentle dark cushion behind logo + button cluster (cx=0.5, cy=0.54)
+                sx = (nx - 0.5) / 0.27
+                sy = (ny - 0.54) / 0.24
+                sd = max(0.0, 1.0 - (sx * sx + sy * sy))
+                scrim_a = int(sd * sd * 96)
+                dark_a = min(220, vig_a + scrim_a)
+                if dark_a > halo_a:
+                    low.set_at((xx, yy), (10, 13, 20, dark_a))
+                elif halo_a > 0:
+                    low.set_at((xx, yy), (246, 204, 96, halo_a))
+        self._vignette_surf = pygame.transform.smoothscale(low, (VIEWPORT_W, VIEWPORT_H))
+        return self._vignette_surf
+
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         bg = assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
         surface.blit(bg, (0, 0))
-        _draw_dim_backdrop(surface, 115)
+        _draw_dim_backdrop(surface, 62)
         self._draw_menu_ambience(surface, assets)
+        surface.blit(self._get_vignette(), (0, 0))
+
+        # Explorer standing on the left stone vault floor, gazing toward the crest
+        exp_raw = assets.get_scaled("sprites/explorer.png", 68, 92)
+        exp_bob = int(round(math.sin(self._bob_t * 2.1) * 2.0))
+        exp_rect = exp_raw.get_rect(midbottom=(192, 626 + exp_bob))
+        exp_shadow = pygame.Surface((56, 12), pygame.SRCALPHA)
+        pygame.draw.ellipse(exp_shadow, (6, 8, 14, 120), exp_shadow.get_rect())
+        surface.blit(exp_shadow, exp_shadow.get_rect(center=(192, 625)))
+        surface.blit(exp_raw, exp_rect)
 
         f_btn = assets.get_font("display", 14)
 
-        icon_bg = (9, 14, 22) if not self.settings_btn.hovered else (28, 31, 37)
-        icon_border = (149, 119, 57) if not self.settings_btn.hovered else (230, 184, 75)
-        pygame.draw.rect(surface, icon_bg, self.settings_btn.rect, border_radius=6)
-        pygame.draw.rect(surface, icon_border, self.settings_btn.rect, 1, border_radius=6)
+        # Beveled top-right Settings gear button
+        self.settings_btn.render(surface, f_btn)
         gear_sp = assets.get_scaled("sprites/golden_gear.png", 20, 20)
+        if self.settings_btn.hovered:
+            gear_sp = pygame.transform.rotate(gear_sp, self._bob_t * 75.0)
         surface.blit(gear_sp, gear_sp.get_rect(center=self.settings_btn.rect.center))
 
-        # Main card
-        draw_glass_panel(surface, self.card_rect, PANEL_BG, PANEL_BORDER, radius=10)
-
-        # Agents circle the door, with the upper half of the orbit behind it.
-        art_y = self.card_rect.y + 82
-        cx = self.card_rect.centerx
+        # Frameless hero centerpiece: Vault Crest with orbiting Trap Squad
+        art_y = 144
+        cx = VIEWPORT_W // 2
         agents = [
-            ("sprites/agent_spike.png", 78, 56),
-            ("sprites/agent_wall.png", 78, 50),
-            ("sprites/agent_hole.png", 78, 48),
+            ("sprites/agent_spike.png", 86, 62),
+            ("sprites/agent_wall.png", 84, 54),
+            ("sprites/agent_hole.png", 84, 52),
         ]
         behind_door = []
         in_front = []
         for i, (path, w, h) in enumerate(agents):
-            angle = self._bob_t * 0.8 + i * math.tau / len(agents)
+            angle = self._bob_t * 0.72 + i * math.tau / len(agents)
             depth = math.sin(angle)
             sprite = assets.get_scaled(path, w, h)
-            sprite_x = cx + math.cos(angle) * 82
-            sprite_y = art_y + depth * 52
+            sprite_x = cx + math.cos(angle) * 116
+            sprite_y = art_y + depth * 42
             item = (sprite, (int(round(sprite_x)), int(round(sprite_y))))
             if depth < 0:
                 behind_door.append(item)
@@ -1364,29 +1426,34 @@ class TitleScreen:
         for sprite, center in behind_door:
             surface.blit(sprite, sprite.get_rect(center=center))
 
-        door = assets.get_scaled("sprites/vault_crest.png", 92, 92)
+        # Soft golden aura halo behind Vault Crest
+        halo = pygame.Surface((180, 180), pygame.SRCALPHA)
+        pygame.draw.circle(halo, (250, 208, 96, 34), (90, 90), 82)
+        pygame.draw.circle(halo, (250, 224, 138, 48), (90, 90), 58)
+        surface.blit(halo, halo.get_rect(center=(cx, art_y)))
+
+        door = assets.get_scaled("sprites/vault_crest.png", 104, 104)
         surface.blit(door, door.get_rect(center=(cx, art_y)))
 
         for sprite, center in in_front:
             surface.blit(sprite, sprite.get_rect(center=center))
 
-        # Title & tagline (clean phrase without middots)
-        f_title = assets.get_font("display", 46)
-        f_sub = assets.get_font("body", 15)
+        # Bold metallic LilitaOne hero logo with decorative brass divider
+        f_title = assets.get_font("title", 64)
+        draw_hero_title(surface, "TRUST-ISSUES", f_title, (cx, 272), rule_half_w=172)
+
+        # Crisp tagline directly under the brass flourish (no giant box!)
+        f_sub = assets.get_font("body", 16)
         draw_outlined_text(
             surface,
-            "TRUST-ISSUES",
-            f_title,
-            GOLD_ACCENT,
-            (13, 18, 25),
-            (cx, self.card_rect.y + 178),
+            "Outsmart the Adaptive AI Trap Squad across the Shifting Vault",
+            f_sub,
+            (236, 226, 204),
+            (12, 14, 20),
+            (cx, 336),
             center=True,
-            outline_px=3,
+            outline_px=1,
         )
-        sub_surf = f_sub.render(
-            "Outsmart the Adaptive AI Trap Squad across the Shifting Vault", True, (199, 212, 230)
-        )
-        surface.blit(sub_surf, sub_surf.get_rect(center=(cx, self.card_rect.y + 226)))
 
         f_cta = assets.get_font("display", 17)
         self.continue_btn.render(surface, f_cta)
@@ -1408,7 +1475,7 @@ class StoryIntroScreen:
             "accent": (250, 204, 61),
             "body": (
                 "Equipped with a bright yellow trench coat and oversized goggles, our nimble explorer "
-                "slips into the legendary Shifting Vault—where 15 lost Golden Gears wait behind "
+                "slips into the legendary Shifting Vault—where 18 lost Golden Gears wait behind "
                 "deceptive stonework."
             ),
             "images": ["sprites/explorer.png", "sprites/vault_crest.png", "sprites/golden_gear.png"],
@@ -1418,7 +1485,7 @@ class StoryIntroScreen:
             "speaker": "Spike, Wall & Hole Agents",
             "accent": (242, 92, 79),
             "body": (
-                "Guarding the five chambers are three mischievous AI Trap Agents: Spike, Wall, and Hole. "
+                "Guarding the six chambers are three mischievous AI Trap Agents: Spike, Wall, and Hole. "
                 "Unlike mindless mechanisms, they watch your every move and coordinate ambushes together."
             ),
             "images": ["sprites/agent_spike.png", "sprites/agent_wall.png", "sprites/agent_hole.png"],

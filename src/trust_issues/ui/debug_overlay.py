@@ -1,4 +1,4 @@
-"""Calibrated AI Inspector overlay for world vectors and live algorithm state."""
+"""Human-readable AI Brain overlay: plain-English Live summary + roomy CS-272 Charts."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pygame
 
 from ..config import VIEWPORT_H, VIEWPORT_W
 from ..math_utils import clamp
-from .widgets import Button
+from .widgets import Button, draw_glass_panel
 
 if TYPE_CHECKING:
     from ..assets import AssetManager
@@ -17,33 +17,42 @@ if TYPE_CHECKING:
     from ..game_state import GameState
 
 _DEFAULT_ARM_NAMES = ("Preempt", "Ambush", "LateBait", "ApexCatch")
+_ARM_FRIENDLY = {
+    "Preempt": "Early Trigger",
+    "Ambush": "Ambush",
+    "LateBait": "Late Bait",
+    "ApexCatch": "Air Catch",
+}
 _STAIR_SHORT_NAMES = ("Full", "Gap", "High", "Drop", "Stag")
 _STAIR_FULL_NAMES = ("Full Steps", "Mid-Gap", "High-Shift", "Drop-Lead", "Staggered")
+_SUBTABS = (("spikes", "Spikes"), ("walls", "Walls"), ("platform", "Platform"), ("stairs", "Stairs"))
 
-_PANEL_W = 308
+_PANEL_W = 336
 _PANEL_PAD = 12
 _PANEL_INNER_W = _PANEL_W - _PANEL_PAD * 2
 
-# Restrained matte vault / instrumentation palette
-_PANEL_BG = (16, 20, 29, 224)
-_PANEL_BORDER = (58, 68, 86, 215)
-_HAIRLINE = (42, 50, 66)
-_GRID = (34, 42, 56)
-_PLOT_BG = (12, 16, 24)
-_TEXT_HI = (236, 232, 222)
-_TEXT_DIM = (134, 144, 162)
-_TEXT_FAINT = (96, 106, 124)
+# Cohesive Brass & Stone Vault palette
+_PANEL_BG = (18, 22, 32, 236)
+_PANEL_BORDER = (214, 173, 76, 190)
+_DIVIDER = (52, 60, 76)
+_TRACK_BG = (12, 16, 24)
+_GRID = (38, 46, 62)
 
-# Purposeful signal colors only
-_GOLD = (230, 184, 66)
-_CYAN = (94, 182, 208)
-_SAGE = (104, 194, 148)
-_TERRA = (212, 96, 86)
-_SLATE_BAR = (102, 114, 134)
+_TEXT_HI = (242, 236, 224)
+_TEXT_BODY = (206, 212, 224)
+_TEXT_DIM = (142, 152, 170)
+
+# Clear semantic dot colors
+_CORAL = (232, 102, 92)
+_GOLD = (236, 190, 74)
+_CYAN = (96, 194, 222)
+_LAVENDER = (188, 148, 236)
+_SAGE = (104, 200, 148)
+_TERRA = (218, 102, 92)
 
 
 class AIDebugOverlay:
-    """Renders verified A* path, Kalman trajectory arc, agent vectors, and AI Inspector."""
+    """Renders verified A* path, Kalman jump arc, in-world AI tags, and 2-tab AI Brain panel."""
 
     def __init__(
         self,
@@ -55,32 +64,74 @@ class AIDebugOverlay:
         self.on_bot_toggle = on_bot_toggle
         self.on_replan = on_replan
 
+        self.active_tab: str = "live"  # "live" | "charts"
+        self.detail_subtab: str = "spikes"  # "spikes" | "walls" | "platform" | "stairs"
+
         self._mouse_pos: tuple[int, int] = (-1, -1)
         self._spark_rect = pygame.Rect(0, 0, 1, 1)
         self._stair_bar_rects: list[pygame.Rect] = []
+        self._tab_live_rect = pygame.Rect(0, 0, 1, 1)
+        self._tab_charts_rect = pygame.Rect(0, 0, 1, 1)
+        self._subtab_rects: dict[str, pygame.Rect] = {}
 
-        self.panel_rect = pygame.Rect(VIEWPORT_W - _PANEL_W - 14, 56, _PANEL_W, 434)
+        self.panel_rect = pygame.Rect(VIEWPORT_W - _PANEL_W - 14, 56, _PANEL_W, 356)
         self.bot_btn = Button(
-            rect=pygame.Rect(self.panel_rect.x + _PANEL_PAD, self.panel_rect.bottom - 36, 184, 26),
+            rect=pygame.Rect(self.panel_rect.x + _PANEL_PAD, self.panel_rect.bottom - 38, 190, 28),
             text="Bot: OFF (B)",
             on_click=self.on_bot_toggle,
             style="glass",
-            accent=(78, 92, 114, 215),
-            font_size=11,
+            font_size=12,
         )
         self.replan_btn = Button(
-            rect=pygame.Rect(self.panel_rect.x + _PANEL_PAD + 192, self.panel_rect.bottom - 36, 92, 26),
+            rect=pygame.Rect(self.panel_rect.x + _PANEL_PAD + 198, self.panel_rect.bottom - 38, 96, 28),
             text="Re-Plan",
             on_click=self.on_replan,
             style="glass",
-            accent=(78, 92, 114, 215),
-            font_size=11,
+            font_size=12,
         )
+
+    def _compute_panel_x(self, director: TrapDirector) -> int:
+        # Auto-anchor to top-left when an exit portal sits in the upper-right quadrant
+        portals = getattr(director, "exit_portals", ())
+        for p in portals:
+            pos = getattr(p, "position", None)
+            if pos is not None and pos.x > VIEWPORT_W * 0.62 and pos.y < VIEWPORT_H * 0.58:
+                return 14
+        return VIEWPORT_W - _PANEL_W - 14
+
+    def _sync_chrome_rects(self, panel_h: int, panel_x: int | None = None) -> None:
+        if panel_x is not None:
+            self.panel_rect.x = panel_x
+        self.panel_rect.width = _PANEL_W
+        self.panel_rect.y = 56
+        self.panel_rect.height = min(panel_h, VIEWPORT_H - 68)
+
+        px = self.panel_rect.x + _PANEL_PAD
+        tab_y = self.panel_rect.y + 34
+        half_w = (_PANEL_INNER_W - 6) // 2
+        self._tab_live_rect = pygame.Rect(px, tab_y, half_w, 24)
+        self._tab_charts_rect = pygame.Rect(px + half_w + 6, tab_y, _PANEL_INNER_W - half_w - 6, 24)
+
+        btn_y = self.panel_rect.bottom - 38
+        self.bot_btn.rect = pygame.Rect(px, btn_y, 190, 28)
+        self.replan_btn.rect = pygame.Rect(px + 198, btn_y, _PANEL_INNER_W - 198, 28)
 
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
         if not self.game_state.ai_debug_enabled:
             return False
         self._mouse_pos = mouse_pos
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self._tab_live_rect.collidepoint(mouse_pos):
+                self.active_tab = "live"
+                return True
+            if self._tab_charts_rect.collidepoint(mouse_pos):
+                self.active_tab = "charts"
+                return True
+            if self.active_tab == "charts":
+                for key, rect in self._subtab_rects.items():
+                    if rect.collidepoint(mouse_pos):
+                        self.detail_subtab = key
+                        return True
         if self.bot_btn.handle_event(event, mouse_pos):
             return True
         if self.replan_btn.handle_event(event, mouse_pos):
@@ -95,59 +146,93 @@ class AIDebugOverlay:
         self.bot_btn.update_hover(mouse_pos)
         self.replan_btn.update_hover(mouse_pos)
 
+    @staticmethod
+    def _draw_world_tag(
+        surface: pygame.Surface,
+        text: str,
+        pos: tuple[int, int],
+        color: tuple[int, int, int],
+        font: pygame.font.Font,
+    ) -> None:
+        ts = font.render(text, True, color)
+        w, h = ts.get_width() + 10, ts.get_height() + 4
+        x = int(clamp(pos[0] - w // 2, 6, VIEWPORT_W - w - 6))
+        y = int(clamp(pos[1] - h // 2, 54, VIEWPORT_H - h - 6))
+        bg = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(bg, (16, 20, 30, 218), pygame.Rect(0, 0, w, h), border_radius=4)
+        pygame.draw.rect(bg, (*color, 185), pygame.Rect(0, 0, w, h), width=1, border_radius=4)
+        surface.blit(bg, (x, y))
+        surface.blit(ts, (x + 5, y + 2))
+
     def render_world_vectors(self, surface: pygame.Surface, director: TrapDirector) -> None:
         if not self.game_state.ai_debug_enabled:
             return
 
         overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        tag_font: pygame.font.Font | None = None
+        if pygame.font.get_init():
+            try:
+                tag_font = pygame.font.SysFont("consolas", 11, bold=True)
+            except pygame.error:
+                tag_font = None
 
-        # 1. Verified solvable A* path
+        # 1. Verified solvable A* path (sage green)
         path_pts = director.verified_path_points
         if len(path_pts) >= 2:
             pts = [p.as_int_tuple() for p in path_pts]
-            pygame.draw.lines(overlay, (*_SAGE, 185), False, pts, 2)
+            pygame.draw.lines(overlay, (*_SAGE, 200), False, pts, 3)
             for i, p in enumerate(pts):
-                r = 4 if (i == 0 or i == len(pts) - 1) else 2
-                pygame.draw.circle(overlay, (*_SAGE, 225), p, r)
+                r = 5 if (i == 0 or i == len(pts) - 1) else 3
+                pygame.draw.circle(overlay, (*_SAGE, 235), p, r)
 
-        # 2. Kalman predicted trajectory arc + landing reticle
+        # 2. Kalman predicted trajectory arc (cyan) + landing reticle
         pred = director.predictor
         if len(pred.predicted_points) >= 2:
             ppts = pred.predicted_points
             for i in range(0, len(ppts) - 1, 2):
                 pygame.draw.line(
-                    overlay,
-                    (*_CYAN, 220),
-                    ppts[i].as_int_tuple(),
-                    ppts[i + 1].as_int_tuple(),
-                    2,
+                    overlay, (*_CYAN, 225), ppts[i].as_int_tuple(), ppts[i + 1].as_int_tuple(), 2
                 )
             land = pred.predicted_landing.as_int_tuple()
-            pygame.draw.circle(overlay, (*_CYAN, 225), land, 9, width=1)
-            pygame.draw.line(overlay, (*_CYAN, 175), (land[0] - 13, land[1]), (land[0] + 13, land[1]), 1)
-            pygame.draw.line(overlay, (*_CYAN, 175), (land[0], land[1] - 13), (land[0], land[1] + 13), 1)
+            pygame.draw.circle(overlay, (*_CYAN, 230), land, 10, width=2)
+            pygame.draw.line(overlay, (*_CYAN, 185), (land[0] - 14, land[1]), (land[0] + 14, land[1]), 1)
+            pygame.draw.line(overlay, (*_CYAN, 185), (land[0], land[1] - 14), (land[0], land[1] + 14), 1)
+            if tag_font is not None and pred.is_airborne and pred.has_landing:
+                ttl = float(getattr(pred, "time_to_landing", 0.0))
+                self._draw_world_tag(overlay, f"Landing {ttl:.1f}s", (land[0], land[1] - 24), _CYAN, tag_font)
 
-        # 3. Active agent -> trap assignment lines
+        # 3. Subtle agent -> assigned trap links
         for ag in director.agents:
-            col = (*ag.get_accent_color(), 92)
+            col = (*ag.get_accent_color(), 88)
             for tr in director.get_agent_traps(ag.agent_type):
                 if tr.visible:
                     pygame.draw.line(overlay, col, ag.position.as_int_tuple(), tr.position.as_int_tuple(), 1)
                     pygame.draw.circle(overlay, (*ag.get_accent_color(), 185), tr.position.as_int_tuple(), 3)
 
-        # 4. Moving platform patrol rails
+        # 4. Moving platform rails + live fuzzy action callout
+        fuzzy_labels = {"DISRUPT-SLIDE": "Fuzzy: Dodge", "CARRY": "Fuzzy: Carry", "LURE-DRIFT": "Fuzzy: Lure"}
         for pl in director.platforms:
             if pl.visible:
                 a = (pl.home_position - pl.patrol_range).as_int_tuple()
                 b = (pl.home_position + pl.patrol_range).as_int_tuple()
-                pygame.draw.line(overlay, (*_CYAN, 115), a, b, 1)
-                pygame.draw.circle(overlay, (*_GOLD, 210), pl.position.as_int_tuple(), 4)
+                pygame.draw.line(overlay, (*_CYAN, 125), a, b, 2)
+                pygame.draw.circle(overlay, (*_GOLD, 220), pl.position.as_int_tuple(), 4)
+                mode = str(getattr(pl, "fuzzy_mode", "PATROL")).upper()
+                if tag_font is not None and mode in fuzzy_labels:
+                    pos = pl.position.as_int_tuple()
+                    self._draw_world_tag(overlay, fuzzy_labels[mode], (pos[0], pos[1] - 26), _CYAN, tag_font)
 
-        # 5. Stair manipulator bounding frame
+        # 5. Stair manipulator frame + MCTS label when active
         for st in director.stairs:
             if st.visible:
                 r = pygame.Rect(int(st.position.x - 68), int(st.position.y - 42), 136, 84)
-                pygame.draw.rect(overlay, (*_GOLD, 118), r, width=1)
+                pygame.draw.rect(overlay, (*_LAVENDER, 130), r, width=1)
+                state = str(getattr(st, "state", "READY"))
+                if tag_font is not None and state in ("TELEGRAPH", "SHIFTED"):
+                    cfg_name = str(getattr(st, "active_config_name", "Shift"))
+                    self._draw_world_tag(
+                        overlay, f"MCTS: {cfg_name}", (int(st.position.x), r.top - 14), _LAVENDER, tag_font
+                    )
 
         surface.blit(overlay, (0, 0))
 
@@ -225,11 +310,37 @@ class AIDebugOverlay:
         return first[:10] if len(first) <= 10 else first.split("-")[0][:10]
 
     @staticmethod
-    def _draw_divider(surface: pygame.Surface, x: int, w: int, y: int) -> None:
-        pygame.draw.line(surface, _HAIRLINE, (x, y), (x + w, y), 1)
+    def _draw_tab(
+        surface: pygame.Surface,
+        rect: pygame.Rect,
+        label: str,
+        active: bool,
+        hovered: bool,
+        font: pygame.font.Font,
+    ) -> None:
+        if active:
+            bg = (40, 48, 66)
+            br = (224, 182, 76)
+            fg = _TEXT_HI
+        elif hovered:
+            bg = (30, 36, 50)
+            br = (92, 106, 130)
+            fg = _TEXT_BODY
+        else:
+            bg = (20, 24, 34)
+            br = (48, 56, 72)
+            fg = _TEXT_DIM
+        pygame.draw.rect(surface, bg, rect, border_radius=5)
+        pygame.draw.rect(surface, br, rect, width=1, border_radius=5)
+        if active:
+            pygame.draw.line(
+                surface, _GOLD, (rect.x + 8, rect.bottom - 2), (rect.right - 8, rect.bottom - 2), 2
+            )
+        ts = font.render(label, True, fg)
+        surface.blit(ts, ts.get_rect(center=rect.center))
 
     @staticmethod
-    def _render_clipped_text(
+    def _render_clipped(
         surface: pygame.Surface,
         text: str,
         font: pygame.font.Font,
@@ -245,288 +356,7 @@ class AIDebugOverlay:
         surface.blit(font.render(s, True, color), pos)
 
     @staticmethod
-    def _draw_utility_button(
-        surface: pygame.Surface,
-        btn: Button,
-        font: pygame.font.Font,
-        dot_color: tuple[int, int, int] | None = None,
-    ) -> None:
-        bg = (30, 38, 52, 235) if btn.hovered else (22, 27, 38, 225)
-        border = (112, 128, 152, 230) if btn.hovered else (62, 74, 94, 215)
-        if dot_color is not None:
-            border = (*dot_color, 185) if not btn.hovered else (*dot_color, 235)
-        r = btn.rect
-        panel = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
-        pygame.draw.rect(panel, bg, pygame.Rect(0, 0, r.w, r.h), border_radius=4)
-        pygame.draw.rect(panel, border, pygame.Rect(0, 0, r.w, r.h), width=1, border_radius=4)
-        surface.blit(panel, r.topleft)
-
-        fg = _TEXT_HI if btn.hovered or dot_color is not None else (196, 204, 216)
-        ts = font.render(btn.text, True, fg)
-        if dot_color is not None:
-            total_w = 10 + ts.get_width()
-            tx = r.centerx - total_w // 2
-            pygame.draw.circle(surface, dot_color, (tx + 2, r.centery), 3)
-            surface.blit(ts, (tx + 10, r.centery - ts.get_height() // 2))
-        else:
-            surface.blit(ts, ts.get_rect(center=r.center))
-
-    def render_card(self, surface: pygame.Surface, director: TrapDirector, assets: AssetManager) -> None:
-        if not self.game_state.ai_debug_enabled:
-            return
-        info = director.get_debug_telemetry()
-        if not isinstance(info, dict):
-            info = {}
-
-        verified = bool(info.get("path_verified", True))
-        strategy = str(info.get("strategy", "Sync")).strip() or "Sync"
-        bot_on = bool(self.game_state.bot_player_enabled)
-        bot_status = str(info.get("bot_status", "Pathing"))
-
-        panel_h = 474 if bot_on else 460
-        max_h = VIEWPORT_H - self.panel_rect.y - 12
-        panel_h = min(panel_h, max_h)
-        self.panel_rect.width = _PANEL_W
-        self.panel_rect.x = VIEWPORT_W - _PANEL_W - 14
-        self.panel_rect.height = panel_h
-
-        self.bot_btn.rect = pygame.Rect(self.panel_rect.x + _PANEL_PAD, self.panel_rect.bottom - 35, 184, 25)
-        self.replan_btn.rect = pygame.Rect(
-            self.panel_rect.x + _PANEL_PAD + 192, self.panel_rect.bottom - 35, 92, 25
-        )
-
-        # Flat matte obsidian container (no glossy accent bar)
-        panel = pygame.Surface((self.panel_rect.w, self.panel_rect.h), pygame.SRCALPHA)
-        panel_box = pygame.Rect(0, 0, self.panel_rect.w, self.panel_rect.h)
-        pygame.draw.rect(panel, _PANEL_BG, panel_box, border_radius=6)
-        pygame.draw.rect(panel, _PANEL_BORDER, panel_box, width=1, border_radius=6)
-        surface.blit(panel, self.panel_rect.topleft)
-
-        f_hdr = assets.get_font("display", 12)
-        f_sec = assets.get_font("display", 10)
-        f_mono = assets.get_font("mono", 10)
-        f_tiny = assets.get_font("mono", 9)
-
-        px = self.panel_rect.x + _PANEL_PAD
-        pr = self.panel_rect.right - _PANEL_PAD
-        y = self.panel_rect.y
-
-        # ---- Header ----
-        surface.blit(f_hdr.render("AI INSPECTOR", True, _TEXT_HI), (px, y + 8))
-        status_txt = "VERIFIED" if verified else "CHECKING"
-        status_col = _SAGE if verified else _GOLD
-        st_surf = f_tiny.render(status_txt, True, status_col)
-        st_rect = st_surf.get_rect(topright=(pr, y + 9))
-        surface.blit(st_surf, st_rect)
-        pygame.draw.circle(surface, status_col, (st_rect.left - 7, st_rect.centery), 3)
-
-        y += 26
-        surface.blit(f_tiny.render("STRATEGY", True, _TEXT_FAINT), (px, y))
-        strat_s = f_tiny.render(strategy, True, _GOLD)
-        if strat_s.get_width() > _PANEL_INNER_W - 68:
-            self._render_clipped_text(surface, strategy, f_tiny, _GOLD, (px + 64, y), _PANEL_INNER_W - 64)
-        else:
-            surface.blit(strat_s, strat_s.get_rect(topright=(pr, y)))
-
-        y += 15
-        self._draw_divider(surface, px, _PANEL_INNER_W, y)
-
-        # ---- 1. Spike Bandit (Thompson Sampling dot-and-whisker plot) ----
-        y += 6
-        spike_arms = self._normalize_spike_arms(info)
-        spike_sample = clamp(float(info.get("spike_sample", 0.5)), 0.0, 1.0)
-        surface.blit(f_sec.render("SPIKE BANDIT", True, _TEXT_HI), (px, y))
-        ts_meta = f_tiny.render(f"p={spike_sample:.2f}", True, _TEXT_DIM)
-        surface.blit(ts_meta, ts_meta.get_rect(topright=(pr, y + 1)))
-        y += 14
-
-        rail_x = px + 60
-        rail_w = 154
-        rail_top = y + 3
-        rail_bot = y + 16 * len(spike_arms) - 5
-        # Shared subtle reference gridlines at 0.0 / 0.5 / 1.0
-        for frac in (0.0, 0.5, 1.0):
-            gx = rail_x + int(round(rail_w * frac))
-            pygame.draw.line(surface, _GRID, (gx, rail_top), (gx, rail_bot), 1)
-
-        for arm in spike_arms:
-            name = str(arm["name"])[:9]
-            alpha = float(arm["alpha"])
-            beta = float(arm["beta"])
-            pulls = int(arm["pulls"])
-            hits = int(arm["hits"])
-            active = bool(arm["active"])
-            total = alpha + beta
-            mean = alpha / total if total > 0.0 else 0.5
-            variance = (alpha * beta) / (total * total * (total + 1.0)) if total > 0.0 else 0.0
-            std = math.sqrt(max(0.0, variance))
-
-            lbl_col = _GOLD if active else _TEXT_DIM
-            surface.blit(f_tiny.render(name, True, lbl_col), (px, y + 1))
-
-            cy = y + 7
-            # 1px hairline rail
-            pygame.draw.line(surface, _HAIRLINE, (rail_x, cy), (rail_x + rail_w, cy), 1)
-            # Horizontal +-1 sigma uncertainty whisker
-            lo_x = rail_x + int(round(rail_w * clamp(mean - std, 0.0, 1.0)))
-            hi_x = rail_x + int(round(rail_w * clamp(mean + std, 0.0, 1.0)))
-            w_col = _GOLD if active else _SLATE_BAR
-            pygame.draw.line(surface, w_col, (lo_x, cy), (hi_x, cy), 2 if active else 1)
-            pygame.draw.line(surface, w_col, (lo_x, cy - 3), (lo_x, cy + 3), 1)
-            pygame.draw.line(surface, w_col, (hi_x, cy - 3), (hi_x, cy + 3), 1)
-            # Posterior mean dot
-            mx = rail_x + int(round(rail_w * clamp(mean, 0.0, 1.0)))
-            dot_col = _GOLD if active else _TEXT_DIM
-            pygame.draw.circle(surface, dot_col, (mx, cy), 3)
-            if active:
-                pygame.draw.circle(surface, _TEXT_HI, (mx, cy), 1)
-
-            stat_txt = f"{mean:.2f} {hits:>2}/{pulls:<2}"
-            st_s = f_tiny.render(stat_txt, True, _TEXT_HI if active else _TEXT_DIM)
-            surface.blit(st_s, st_s.get_rect(topright=(pr, y + 1)))
-            y += 15
-
-        for frac, lbl in ((0.0, "0.0"), (0.5, "0.5"), (1.0, "1.0")):
-            ax = rail_x + int(round(rail_w * frac))
-            ls = f_tiny.render(lbl, True, _TEXT_FAINT)
-            if frac == 0.0:
-                surface.blit(ls, (ax, y - 1))
-            elif frac == 1.0:
-                surface.blit(ls, ls.get_rect(topright=(ax, y - 1)))
-            else:
-                surface.blit(ls, ls.get_rect(midtop=(ax, y - 1)))
-
-        y += 12
-        self._draw_divider(surface, px, _PANEL_INNER_W, y)
-
-        # ---- 2. Wall GA (hairline sparkline + single genome row) ----
-        y += 6
-        wall_gen = int(info.get("wall_gen", 1))
-        wall_fit = clamp(float(info.get("wall_fit", 0.5)), 0.0, 5.0)
-        hist = self._normalize_fitness_history(info)
-        genome = info.get("wall_genome") if isinstance(info.get("wall_genome"), dict) else {}
-
-        surface.blit(f_sec.render("WALL GA", True, _TEXT_HI), (px, y))
-        gm_s = f_tiny.render(f"G{wall_gen}  best {wall_fit:.2f}", True, _GOLD)
-        surface.blit(gm_s, gm_s.get_rect(topright=(pr, y + 1)))
-        y += 14
-
-        y_max = min(5.0, max(1.0, math.ceil(max(max(hist), wall_fit) * 2.0) / 2.0))
-        axis_lbl_w = 24
-        spark_rect = pygame.Rect(px + axis_lbl_w, y, _PANEL_INNER_W - axis_lbl_w, 46)
-        self._spark_rect = spark_rect
-        pygame.draw.rect(surface, _PLOT_BG, spark_rect)
-
-        for frac in (0.0, 0.5, 1.0):
-            y_val = y_max * frac
-            gy = spark_rect.bottom - 5 - int(round((spark_rect.h - 10) * frac))
-            pygame.draw.line(surface, _GRID, (spark_rect.x + 1, gy), (spark_rect.right - 2, gy), 1)
-            yl = f_tiny.render(f"{y_val:.1f}", True, _TEXT_FAINT)
-            surface.blit(yl, yl.get_rect(midright=(spark_rect.x - 4, gy)))
-
-        n_pts = len(hist)
-        plot_pts: list[tuple[int, int]] = []
-        for idx, val in enumerate(hist):
-            if n_pts == 1:
-                sx = spark_rect.centerx
-            else:
-                sx = spark_rect.x + 6 + int(round((spark_rect.w - 12) * (idx / (n_pts - 1))))
-            sy = spark_rect.bottom - 5 - int(round((spark_rect.h - 10) * clamp(val / y_max, 0.0, 1.0)))
-            plot_pts.append((sx, sy))
-
-        if len(plot_pts) >= 2:
-            pygame.draw.lines(surface, _GOLD, False, plot_pts, 2)
-        elif plot_pts:
-            pygame.draw.line(
-                surface, _GOLD, (spark_rect.x + 6, plot_pts[0][1]), (spark_rect.right - 6, plot_pts[0][1]), 2
-            )
-
-        # Hollow peak marker + tiny latest point
-        peak_idx = max(range(n_pts), key=lambda i: hist[i])
-        peak_pt = plot_pts[peak_idx]
-        pygame.draw.circle(surface, _PLOT_BG, peak_pt, 4)
-        pygame.draw.circle(surface, _GOLD, peak_pt, 3, width=1)
-        pygame.draw.circle(surface, _TEXT_HI, plot_pts[-1], 2)
-
-        if spark_rect.collidepoint(self._mouse_pos) and n_pts >= 1:
-            mx_rel = clamp((self._mouse_pos[0] - (spark_rect.x + 6)) / max(1, spark_rect.w - 12), 0.0, 1.0)
-            hi = int(round(mx_rel * (n_pts - 1))) if n_pts > 1 else 0
-            hx, hy = plot_pts[hi]
-            pygame.draw.line(surface, _TEXT_FAINT, (hx, spark_rect.y + 1), (hx, spark_rect.bottom - 2), 1)
-            pygame.draw.circle(surface, _TEXT_HI, (hx, hy), 3, width=1)
-            tip_s = f_tiny.render(f"#{hi + 1} {hist[hi]:.2f}", True, _TEXT_HI)
-            max_tx = spark_rect.right - tip_s.get_width() - 3
-            tip_x = min(max_tx, max(spark_rect.x + 3, hx - tip_s.get_width() // 2))
-            surface.blit(tip_s, (tip_x, spark_rect.y + 2))
-
-        pygame.draw.rect(surface, _HAIRLINE, spark_rect, width=1)
-        y += spark_rect.h + 4
-
-        rng_m = float(genome.get("range_mult", 1.0))
-        tel_m = float(genome.get("telegraph_scale", 1.0))
-        cmb_w = float(genome.get("combo_weight", 1.0))
-        led_t = float(genome.get("lead_time", 0.16))
-        g_line = f"rng {rng_m:.2f}  tel {tel_m:.2f}  cmb {cmb_w:.2f}  lead {led_t:.2f}s"
-        surface.blit(f_tiny.render(g_line, True, _TEXT_DIM), (px, y))
-
-        y += 14
-        self._draw_divider(surface, px, _PANEL_INNER_W, y)
-
-        # ---- 3. Platform Control (Kalman line + 4 hairline fuzzy meters) ----
-        y += 6
-        kalman = info.get("kalman") if isinstance(info.get("kalman"), dict) else {}
-        fuzzy = info.get("fuzzy") if isinstance(info.get("fuzzy"), dict) else {}
-        f_mode = str(fuzzy.get("mode", info.get("platform_mode", "PATROL"))).upper()
-        has_land = bool(kalman.get("has_landing", False))
-        kvx = float(kalman.get("vx", 0.0))
-        kvy = float(kalman.get("vy", 0.0))
-        kttl = float(kalman.get("ttl", 0.0))
-        kgain = clamp(float(kalman.get("gain_pos", 0.0)), 0.0, 1.0)
-        kerr = max(0.0, float(kalman.get("innovation_px", 0.0)))
-
-        surface.blit(f_sec.render("PLATFORM", True, _TEXT_HI), (px, y))
-        mode_col = _CYAN if f_mode == "PATROL" else _GOLD
-        ms = f_tiny.render(f_mode, True, mode_col)
-        surface.blit(ms, ms.get_rect(topright=(pr, y + 1)))
-        y += 13
-
-        ttl_str = f"{kttl:.2f}s" if has_land else "--"
-        k_line = f"v {kvx:+.0f},{kvy:+.0f}  ttl {ttl_str}  K {kgain:.2f}  e {kerr:.0f}px"
-        surface.blit(f_tiny.render(k_line, True, _TEXT_DIM), (px, y))
-        y += 14
-
-        mu_rows = (
-            ("land", clamp(float(fuzzy.get("mu_land", 0.0)), 0.0, 1.0), _CYAN, None),
-            ("air", clamp(float(fuzzy.get("mu_air", 0.0)), 0.0, 1.0), _CYAN, None),
-            ("near", clamp(float(fuzzy.get("mu_near", 0.0)), 0.0, 1.0), _CYAN, None),
-            ("disrupt", clamp(float(fuzzy.get("disrupt", 0.0)), 0.0, 1.0), _TERRA, 0.32),
-        )
-        mbar_x = px + 48
-        mbar_w = _PANEL_INNER_W - 82
-        for m_lbl, m_val, active_col, thresh in mu_rows:
-            is_trip = thresh is not None and m_val > thresh
-            surface.blit(f_tiny.render(m_lbl, True, _TEXT_DIM), (px, y - 1))
-            brect = pygame.Rect(mbar_x, y + 2, mbar_w, 4)
-            pygame.draw.rect(surface, _GRID, brect)
-            fw = int(round(brect.w * m_val))
-            if fw > 0:
-                fill_col = active_col if (thresh is None or is_trip) else _SLATE_BAR
-                pygame.draw.rect(surface, fill_col, pygame.Rect(brect.x, brect.y, fw, brect.h))
-            if thresh is not None:
-                tx = brect.x + int(round(brect.w * thresh))
-                pygame.draw.line(surface, _GOLD, (tx, brect.y - 2), (tx, brect.bottom + 1), 1)
-            val_col = _TERRA if is_trip else _TEXT_DIM
-            vs = f_tiny.render(f"{m_val:.2f}", True, val_col)
-            surface.blit(vs, vs.get_rect(topright=(pr, y - 1)))
-            y += 12
-
-        y += 3
-        self._draw_divider(surface, px, _PANEL_INNER_W, y)
-
-        # ---- 4. Stair MCTS (UCB1 visit bars) ----
-        y += 6
-        stair_cfg = str(info.get("stair_config", "Full Steps"))
-        stair_score = float(info.get("stair_score", 0.0))
+    def _parse_visits(info: dict[str, Any]) -> list[int]:
         raw_visits = info.get("stair_visits")
         visits = [0] * 5
         if isinstance(raw_visits, list):
@@ -535,99 +365,396 @@ class AIDebugOverlay:
                     visits[i] = max(0, int(raw_visits[i]))
                 except (TypeError, ValueError):
                     visits[i] = 0
+        return visits
 
-        surface.blit(f_sec.render("STAIR MCTS", True, _TEXT_HI), (px, y))
-        mc_s = f_tiny.render(f"{stair_cfg}  Q={stair_score:.2f}", True, _GOLD)
-        surface.blit(mc_s, mc_s.get_rect(topright=(pr, y + 1)))
-        y += 14
+    def _render_live_tab(
+        self,
+        surface: pygame.Surface,
+        director: TrapDirector,
+        info: dict[str, Any],
+        px: int,
+        pr: int,
+        y: int,
+        f_sec: pygame.font.Font,
+        f_body: pygame.font.Font,
+        f_small: pygame.font.Font,
+    ) -> int:
+        # Squad trap plan
+        strategy = str(info.get("strategy", "Ambush Sync")).strip() or "Ambush Sync"
+        surface.blit(f_small.render("Trap Plan:", True, _TEXT_DIM), (px, y + 1))
+        st_s = f_sec.render(strategy, True, _GOLD)
+        surface.blit(st_s, st_s.get_rect(topright=(pr, y)))
+        y += 20
+        pygame.draw.line(surface, _DIVIDER, (px, y), (pr, y), 1)
+        y += 8
 
-        chart_rect = pygame.Rect(px, y, _PANEL_INNER_W, 44)
-        pygame.draw.rect(surface, _PLOT_BG, chart_rect)
-        base_y = chart_rect.bottom - 13
-        pygame.draw.line(surface, _HAIRLINE, (chart_rect.x + 2, base_y), (chart_rect.right - 2, base_y), 1)
+        # 1. Spikes — Bandit Learning
+        spike_arms = self._normalize_spike_arms(info)
+        active_arm = next((a for a in spike_arms if a["active"]), spike_arms[0])
+        a_total = float(active_arm["alpha"]) + float(active_arm["beta"])
+        a_pct = int(round((float(active_arm["alpha"]) / a_total) * 100.0)) if a_total > 0 else 50
+        arm_friendly = _ARM_FRIENDLY.get(str(active_arm["name"]), str(active_arm["name"]))
+        hits_i = active_arm["hits"]
+        pulls_i = active_arm["pulls"]
+        spike_desc = f'Testing "{arm_friendly}" ({a_pct}% est., {hits_i}/{pulls_i} hits)'
 
-        max_v = max(1, max(visits))
-        slot_w = (_PANEL_INNER_W - 10) // 5
-        self._stair_bar_rects.clear()
-        hover_idx = -1
-        for i in range(5):
-            bx = chart_rect.x + 5 + i * slot_w + 8
-            bw = max(14, slot_w - 16)
-            bh = int(round((visits[i] / max_v) * 18)) if visits[i] > 0 else 1
-            brect = pygame.Rect(bx, base_y - bh, bw, bh)
-            hit_rect = pygame.Rect(chart_rect.x + 5 + i * slot_w, chart_rect.y, slot_w, chart_rect.h)
-            self._stair_bar_rects.append(hit_rect)
-            is_sel = _STAIR_FULL_NAMES[i].lower() == stair_cfg.lower() or stair_cfg.lower().startswith(
-                _STAIR_SHORT_NAMES[i].lower()
-            )
-            if hit_rect.collidepoint(self._mouse_pos):
-                hover_idx = i
-            bcol = _GOLD if is_sel else _SLATE_BAR
-            if hover_idx == i:
-                bcol = _TEXT_HI
-            pygame.draw.rect(surface, bcol, brect)
-            cnt_s = f_tiny.render(str(visits[i]), True, _TEXT_HI if is_sel else _TEXT_DIM)
-            surface.blit(cnt_s, cnt_s.get_rect(midbottom=(brect.centerx, brect.y - 1)))
-            nl_s = f_tiny.render(_STAIR_SHORT_NAMES[i], True, _GOLD if is_sel else _TEXT_FAINT)
-            surface.blit(nl_s, nl_s.get_rect(midtop=(brect.centerx, base_y + 1)))
+        # 2. Walls — Genetic Evolution
+        wall_gen = int(info.get("wall_gen", 1))
+        wall_fit = clamp(float(info.get("wall_fit", 0.5)), 0.0, 5.0)
+        genome = info.get("wall_genome") if isinstance(info.get("wall_genome"), dict) else {}
+        lead_s = float(genome.get("lead_time", 0.16))
+        wall_desc = f"Gen {wall_gen}  Best score {wall_fit:.2f}  Lead {lead_s:.2f}s"
 
-        if hover_idx >= 0:
-            ht_s = f_tiny.render(f"{_STAIR_FULL_NAMES[hover_idx]}: {visits[hover_idx]}", True, _TEXT_HI)
-            pw_h = ht_s.get_width() + 8
-            tip_r = pygame.Rect(chart_rect.right - pw_h - 2, chart_rect.y + 2, pw_h, 12)
-            pygame.draw.rect(surface, (24, 30, 42), tip_r)
-            surface.blit(ht_s, (tip_r.x + 4, tip_r.y + 1))
+        # 3. Platforms — Kalman + Fuzzy
+        kalman = info.get("kalman") if isinstance(info.get("kalman"), dict) else {}
+        fuzzy = info.get("fuzzy") if isinstance(info.get("fuzzy"), dict) else {}
+        f_mode = str(fuzzy.get("mode", info.get("platform_mode", "PATROL"))).upper()
+        has_land = bool(kalman.get("has_landing", False))
+        ttl = float(kalman.get("ttl", 0.0))
+        if f_mode == "DISRUPT-SLIDE":
+            plat_desc = "Dodging your predicted landing spot!"
+        elif f_mode == "CARRY":
+            plat_desc = "Carrying you safely across the gap"
+        elif f_mode == "LURE-DRIFT":
+            plat_desc = "Drifting closer to lure you in"
+        elif has_land:
+            plat_desc = f"Tracking jump (lands in {ttl:.1f}s)"
+        else:
+            plat_desc = "Patrolling normally"
 
-        pygame.draw.rect(surface, _HAIRLINE, chart_rect, width=1)
-        y += chart_rect.h + 6
-        self._draw_divider(surface, px, _PANEL_INNER_W, y)
+        # 4. Stairs — MCTS Search
+        visits = self._parse_visits(info)
+        stair_cfg = str(info.get("stair_config", "Full Steps"))
+        has_stairs = any(getattr(s, "visible", False) for s in getattr(director, "stairs", ()))
+        if has_stairs or sum(visits) > 0:
+            stair_desc = f"Layout: {stair_cfg} ({sum(visits)} sims tested)"
+        else:
+            stair_desc = "Not active on this stage"
 
-        # ---- 5. A* Fairness Gate ----
-        y += 6
+        # 5. Fairness — A* Solvability
         approved = max(0, int(info.get("approved", 0)))
         vetoed = max(0, int(info.get("vetoed", 0)))
-        verify_ms = max(0.0, float(info.get("verify_ms", 0.0)))
         total_chk = approved + vetoed
-        app_rate = (approved / total_chk) if total_chk > 0 else 1.0
+        pct = int(round((approved / total_chk) * 100.0)) if total_chk > 0 else 100
+        fair_desc = f"{approved} allowed, {vetoed} unfair blocked ({pct}%)"
 
-        surface.blit(f_sec.render("FAIRNESS GATE", True, _TEXT_HI), (px, y))
-        fm_s = f_tiny.render(f"{approved} ok  {vetoed} veto  {verify_ms:.1f}ms", True, _TEXT_DIM)
-        surface.blit(fm_s, fm_s.get_rect(topright=(pr, y + 1)))
-        y += 14
+        rows = (
+            (_CORAL, "Spikes - Bandit Learning", spike_desc, True),
+            (_GOLD, "Walls - Genetic Evolution", wall_desc, True),
+            (_CYAN, "Platforms - Kalman + Fuzzy", plat_desc, True),
+            (_LAVENDER, "Stairs - MCTS Search", stair_desc, has_stairs or sum(visits) > 0),
+            (_SAGE, "Fairness - A* Solvability", fair_desc, True),
+        )
+        for dot_col, title, desc, is_active in rows:
+            pygame.draw.circle(surface, dot_col if is_active else (76, 84, 98), (px + 5, y + 8), 4)
+            t_col = _TEXT_HI if is_active else _TEXT_DIM
+            surface.blit(f_sec.render(title, True, t_col), (px + 15, y))
+            d_col = _TEXT_BODY if is_active else (108, 118, 134)
+            self._render_clipped(surface, desc, f_small, d_col, (px + 15, y + 15), _PANEL_INNER_W - 15)
+            y += 38
 
-        ab_rect = pygame.Rect(px, y + 2, _PANEL_INNER_W - 44, 5)
-        pygame.draw.rect(surface, _GRID, ab_rect)
-        if total_chk > 0:
-            ok_w = int(round(ab_rect.w * app_rate))
-            veto_w = ab_rect.w - ok_w
-            if ok_w > 0:
-                pygame.draw.rect(surface, _SAGE, pygame.Rect(ab_rect.x, ab_rect.y, ok_w, ab_rect.h))
-            if veto_w > 0:
-                pygame.draw.rect(
-                    surface, _TERRA, pygame.Rect(ab_rect.x + ok_w, ab_rect.y, veto_w, ab_rect.h)
-                )
-        else:
-            pygame.draw.rect(surface, (62, 92, 78), ab_rect)
+        # Compact bot state readout when active
+        if self.game_state.bot_player_enabled:
+            bot_st = str(info.get("bot_status", "Pathing"))
+            self._render_clipped(surface, f"Bot status: {bot_st}", f_small, _SAGE, (px, y), _PANEL_INNER_W)
+            y += 16
 
-        pct_s = f_mono.render(f"{app_rate * 100.0:5.1f}%", True, _SAGE if app_rate >= 0.6 else _GOLD)
-        surface.blit(pct_s, pct_s.get_rect(midright=(pr, ab_rect.centery)))
-        y += 14
+        pygame.draw.line(surface, _DIVIDER, (px, y), (pr, y), 1)
+        y += 6
 
-        if bot_on:
-            self._render_clipped_text(surface, f"BOT  {bot_status}", f_tiny, _CYAN, (px, y), _PANEL_INNER_W)
-            y += 13
-
-        # Inline vector key
+        # Readable color key
         lx = px
-        for scol, slbl in ((_CYAN, "Arc"), (_SAGE, "Path"), (_GOLD, "Stairs")):
-            pygame.draw.line(surface, scol, (lx, y + 5), (lx + 10, y + 5), 2)
-            ls = f_tiny.render(slbl, True, _TEXT_FAINT)
-            surface.blit(ls, (lx + 13, y))
-            lx += 13 + ls.get_width() + 12
+        for col, lbl in ((_SAGE, "Green: Safe Path"), (_CYAN, "Blue: Jump Arc")):
+            pygame.draw.line(surface, col, (lx, y + 7), (lx + 12, y + 7), 2)
+            ls = f_small.render(lbl, True, _TEXT_DIM)
+            surface.blit(ls, (lx + 16, y))
+            lx += 16 + ls.get_width() + 14
+        return y + 16
 
-        # Assert clean separation line above footer controls
-        self._draw_divider(surface, px, _PANEL_INNER_W, self.bot_btn.rect.top - 8)
+    def _render_charts_tab(
+        self,
+        surface: pygame.Surface,
+        info: dict[str, Any],
+        px: int,
+        pr: int,
+        y: int,
+        f_sec: pygame.font.Font,
+        f_small: pygame.font.Font,
+        f_tiny: pygame.font.Font,
+    ) -> None:
+        # 4 clean sub-tab buttons
+        gap = 4
+        sw = (_PANEL_INNER_W - gap * 3) // 4
+        sx = px
+        self._subtab_rects.clear()
+        for key, lbl in _SUBTABS:
+            r = pygame.Rect(sx, y, sw, 22)
+            self._subtab_rects[key] = r
+            self._draw_tab(
+                surface, r, lbl, self.detail_subtab == key, r.collidepoint(self._mouse_pos), f_tiny
+            )
+            sx += sw + gap
+        y += 30
 
-        # Flat understated footer utility buttons
-        self._draw_utility_button(surface, self.bot_btn, f_tiny, _SAGE if bot_on else None)
-        self._draw_utility_button(surface, self.replan_btn, f_tiny, None)
+        self._spark_rect = pygame.Rect(0, 0, 1, 1)
+        self._stair_bar_rects.clear()
+
+        if self.detail_subtab == "spikes":
+            cap = "Higher % = timing the AI trusts most to hit you"
+            surface.blit(f_tiny.render(cap, True, _TEXT_DIM), (px, y))
+            y += 18
+            arms = self._normalize_spike_arms(info)
+            for arm in arms:
+                alpha = float(arm["alpha"])
+                beta = float(arm["beta"])
+                total = alpha + beta
+                mean = alpha / total if total > 0.0 else 0.5
+                pct = int(round(mean * 100.0))
+                active = bool(arm["active"])
+                name = _ARM_FRIENDLY.get(str(arm["name"]), str(arm["name"]))
+
+                surface.blit(f_sec.render(name, True, _GOLD if active else _TEXT_BODY), (px, y))
+                stat = f"{pct}%   {arm['hits']}/{arm['pulls']} hits"
+                st_s = f_tiny.render(stat, True, _TEXT_HI if active else _TEXT_DIM)
+                surface.blit(st_s, st_s.get_rect(topright=(pr, y + 1)))
+                y += 16
+
+                trect = pygame.Rect(px, y, _PANEL_INNER_W, 11)
+                pygame.draw.rect(surface, _TRACK_BG, trect, border_radius=3)
+                for frac in (0.5,):
+                    gx = trect.x + int(trect.w * frac)
+                    pygame.draw.line(surface, _GRID, (gx, trect.y + 1), (gx, trect.bottom - 2), 1)
+                fw = max(2, int(round((trect.w - 2) * clamp(mean, 0.0, 1.0))))
+                bar_col = _GOLD if active else _CORAL
+                if not active:
+                    bar_col = (118, 128, 148)
+                pygame.draw.rect(
+                    surface, bar_col, pygame.Rect(trect.x + 1, trect.y + 1, fw, trect.h - 2), border_radius=2
+                )
+                pygame.draw.rect(surface, _GOLD if active else _GRID, trect, width=1, border_radius=3)
+                y += 22
+
+            for frac, lbl in ((0.0, "0%"), (0.5, "50%"), (1.0, "100%")):
+                ax = px + int(round(_PANEL_INNER_W * frac))
+                ls = f_tiny.render(lbl, True, _TEXT_DIM)
+                if frac == 0.0:
+                    surface.blit(ls, (ax, y - 4))
+                elif frac == 1.0:
+                    surface.blit(ls, ls.get_rect(topright=(ax, y - 4)))
+                else:
+                    surface.blit(ls, ls.get_rect(midtop=(ax, y - 4)))
+
+        elif self.detail_subtab == "walls":
+            cap = "Wall effectiveness over attempts (higher is better)"
+            surface.blit(f_tiny.render(cap, True, _TEXT_DIM), (px, y))
+            y += 18
+            hist = self._normalize_fitness_history(info)
+            wall_gen = int(info.get("wall_gen", 1))
+            wall_fit = clamp(float(info.get("wall_fit", 0.5)), 0.0, 5.0)
+            y_max = min(5.0, max(1.0, math.ceil(max(max(hist), wall_fit) * 2.0) / 2.0))
+
+            spark_rect = pygame.Rect(px + 28, y, _PANEL_INNER_W - 28, 96)
+            self._spark_rect = spark_rect
+            pygame.draw.rect(surface, _TRACK_BG, spark_rect, border_radius=4)
+            for frac in (0.0, 0.5, 1.0):
+                gy = spark_rect.bottom - 8 - int(round((spark_rect.h - 16) * frac))
+                pygame.draw.line(surface, _GRID, (spark_rect.x + 2, gy), (spark_rect.right - 2, gy), 1)
+                yl = f_tiny.render(f"{y_max * frac:.1f}", True, _TEXT_DIM)
+                surface.blit(yl, yl.get_rect(midright=(spark_rect.x - 4, gy)))
+
+            n_pts = len(hist)
+            pts: list[tuple[int, int]] = []
+            for idx, val in enumerate(hist):
+                sx_p = (
+                    spark_rect.centerx
+                    if n_pts == 1
+                    else spark_rect.x + 8 + int(round((spark_rect.w - 16) * (idx / (n_pts - 1))))
+                )
+                sy_p = spark_rect.bottom - 8 - int(round((spark_rect.h - 16) * clamp(val / y_max, 0.0, 1.0)))
+                pts.append((sx_p, sy_p))
+            if len(pts) >= 2:
+                pygame.draw.lines(surface, _GOLD, False, pts, 2)
+            elif pts:
+                pygame.draw.line(
+                    surface, _GOLD, (spark_rect.x + 8, pts[0][1]), (spark_rect.right - 8, pts[0][1]), 2
+                )
+            peak_idx = max(range(n_pts), key=lambda i: hist[i])
+            pygame.draw.circle(surface, _TRACK_BG, pts[peak_idx], 4)
+            pygame.draw.circle(surface, _GOLD, pts[peak_idx], 3, width=1)
+            pygame.draw.circle(surface, _TEXT_HI, pts[-1], 2)
+
+            if spark_rect.collidepoint(self._mouse_pos) and n_pts >= 1:
+                span = max(1, spark_rect.w - 16)
+                mx_rel = clamp((self._mouse_pos[0] - (spark_rect.x + 8)) / span, 0.0, 1.0)
+                hi = int(round(mx_rel * (n_pts - 1))) if n_pts > 1 else 0
+                hx, hy = pts[hi]
+                pygame.draw.line(surface, _TEXT_DIM, (hx, spark_rect.y + 2), (hx, spark_rect.bottom - 2), 1)
+                pygame.draw.circle(surface, _TEXT_HI, (hx, hy), 4, width=1)
+                tip_s = f_tiny.render(f"Attempt {hi + 1}: {hist[hi]:.2f}", True, _TEXT_HI)
+                tx = min(spark_rect.right - tip_s.get_width() - 4, max(spark_rect.x + 4, hx - 28))
+                surface.blit(tip_s, (tx, spark_rect.y + 3))
+
+            pygame.draw.rect(surface, _DIVIDER, spark_rect, width=1, border_radius=4)
+            y += spark_rect.h + 10
+
+            genome = info.get("wall_genome") if isinstance(info.get("wall_genome"), dict) else {}
+            reach = float(genome.get("range_mult", 1.0))
+            warn = float(genome.get("telegraph_scale", 1.0))
+            lead = float(genome.get("lead_time", 0.16))
+            surface.blit(f_small.render(f"Generation {wall_gen}  Best: {wall_fit:.2f}", True, _GOLD), (px, y))
+            y += 17
+            traits = f"Reach: {reach:.2f}x   Warning: {warn:.2f}x   Lead: {lead:.2f}s"
+            self._render_clipped(surface, traits, f_tiny, _TEXT_BODY, (px, y), _PANEL_INNER_W)
+
+        elif self.detail_subtab == "platform":
+            cap = "Predicts your jump; dodges when Trigger passes 32%"
+            surface.blit(f_tiny.render(cap, True, _TEXT_DIM), (px, y))
+            y += 18
+            kalman = info.get("kalman") if isinstance(info.get("kalman"), dict) else {}
+            fuzzy = info.get("fuzzy") if isinstance(info.get("fuzzy"), dict) else {}
+            vx = float(kalman.get("vx", 0.0))
+            vy = float(kalman.get("vy", 0.0))
+            has_land = bool(kalman.get("has_landing", False))
+            ttl_txt = f"{float(kalman.get('ttl', 0.0)):.2f}s" if has_land else "--"
+            spd_txt = f"Speed: {vx:+.0f}, {vy:+.0f} px/s   Landing: {ttl_txt}"
+            surface.blit(f_small.render(spd_txt, True, _CYAN), (px, y))
+            y += 22
+
+            rows = (
+                ("Landing Near Platform", clamp(float(fuzzy.get("mu_land", 0.0)), 0.0, 1.0), _CYAN, None),
+                ("Jump Committed", clamp(float(fuzzy.get("mu_air", 0.0)), 0.0, 1.0), _CYAN, None),
+                ("Player Close By", clamp(float(fuzzy.get("mu_near", 0.0)), 0.0, 1.0), _CYAN, None),
+                ("Dodge Trigger", clamp(float(fuzzy.get("disrupt", 0.0)), 0.0, 1.0), _TERRA, 0.32),
+            )
+            for lbl, val, col, thresh in rows:
+                tripped = thresh is not None and val > thresh
+                surface.blit(f_small.render(lbl, True, _TEXT_BODY), (px, y))
+                vs = f_tiny.render(f"{int(round(val * 100))}%", True, _TERRA if tripped else _TEXT_HI)
+                surface.blit(vs, vs.get_rect(topright=(pr, y + 1)))
+                y += 15
+                brect = pygame.Rect(px, y, _PANEL_INNER_W, 8)
+                pygame.draw.rect(surface, _TRACK_BG, brect, border_radius=3)
+                fw = int(round((brect.w - 2) * val))
+                if fw > 0:
+                    fill_c = col if (thresh is None or tripped) else (102, 114, 134)
+                    fill_r = pygame.Rect(brect.x + 1, brect.y + 1, fw, brect.h - 2)
+                    pygame.draw.rect(surface, fill_c, fill_r, border_radius=2)
+                if thresh is not None:
+                    tx = brect.x + 1 + int(round((brect.w - 2) * thresh))
+                    pygame.draw.line(surface, _GOLD, (tx, brect.y - 2), (tx, brect.bottom + 1), 2)
+                pygame.draw.rect(surface, _GRID, brect, width=1, border_radius=3)
+                y += 16
+
+        else:  # stairs
+            cap = "Simulations run to pick the trickiest fair stair layout"
+            surface.blit(f_tiny.render(cap, True, _TEXT_DIM), (px, y))
+            y += 18
+            visits = self._parse_visits(info)
+            stair_cfg = str(info.get("stair_config", "Full Steps"))
+            chart_rect = pygame.Rect(px, y, _PANEL_INNER_W, 112)
+            pygame.draw.rect(surface, _TRACK_BG, chart_rect, border_radius=4)
+            base_y = chart_rect.bottom - 22
+            pygame.draw.line(surface, _DIVIDER, (chart_rect.x + 6, base_y), (chart_rect.right - 6, base_y), 1)
+
+            max_v = max(1, max(visits))
+            slot_w = (_PANEL_INNER_W - 12) // 5
+            hover_idx = -1
+            for i in range(5):
+                bx = chart_rect.x + 6 + i * slot_w + 10
+                bw = max(18, slot_w - 20)
+                bh = int(round((visits[i] / max_v) * 62)) if visits[i] > 0 else 2
+                brect = pygame.Rect(bx, base_y - bh, bw, bh)
+                hit_r = pygame.Rect(chart_rect.x + 6 + i * slot_w, chart_rect.y, slot_w, chart_rect.h)
+                self._stair_bar_rects.append(hit_r)
+                is_sel = _STAIR_FULL_NAMES[i].lower() == stair_cfg.lower()
+                if hit_r.collidepoint(self._mouse_pos):
+                    hover_idx = i
+                bcol = _GOLD if is_sel else (112, 102, 148)
+                if hover_idx == i:
+                    bcol = _TEXT_HI
+                pygame.draw.rect(surface, bcol, brect, border_radius=2)
+                cs = f_tiny.render(str(visits[i]), True, _TEXT_HI if is_sel else _TEXT_DIM)
+                surface.blit(cs, cs.get_rect(midbottom=(brect.centerx, brect.y - 2)))
+                ns = f_tiny.render(_STAIR_SHORT_NAMES[i], True, _GOLD if is_sel else _TEXT_DIM)
+                surface.blit(ns, ns.get_rect(midtop=(brect.centerx, base_y + 4)))
+
+            if hover_idx >= 0:
+                tip_lbl = f"{_STAIR_FULL_NAMES[hover_idx]}: {visits[hover_idx]} sims"
+                ht = f_tiny.render(tip_lbl, True, _TEXT_HI)
+                pw_h = ht.get_width() + 8
+                tr = pygame.Rect(chart_rect.right - pw_h - 4, chart_rect.y + 4, pw_h, 15)
+                pygame.draw.rect(surface, (28, 34, 48), tr, border_radius=3)
+                surface.blit(ht, (tr.x + 4, tr.y + 2))
+            pygame.draw.rect(surface, _DIVIDER, chart_rect, width=1, border_radius=4)
+            y += chart_rect.h + 8
+            info_txt = f"Selected: {stair_cfg}" if sum(visits) > 0 else "No active stairs on this stage yet"
+            surface.blit(f_small.render(info_txt, True, _LAVENDER if sum(visits) > 0 else _TEXT_DIM), (px, y))
+
+    def render_card(self, surface: pygame.Surface, director: TrapDirector, assets: AssetManager) -> None:
+        if not self.game_state.ai_debug_enabled:
+            return
+        info = director.get_debug_telemetry()
+        if not isinstance(info, dict):
+            info = {}
+
+        panel_x = self._compute_panel_x(director)
+        bot_on = bool(self.game_state.bot_player_enabled)
+        if self.active_tab == "live":
+            panel_h = 378 if bot_on else 362
+        else:
+            panel_h = 314
+        self._sync_chrome_rects(panel_h, panel_x=panel_x)
+
+        draw_glass_panel(surface, self.panel_rect, _PANEL_BG, _PANEL_BORDER, radius=9, top_accent=True)
+
+        f_hdr = assets.get_font("display", 14)
+        f_sec = assets.get_font("display", 12)
+        f_body = assets.get_font("body", 12)
+        f_small = assets.get_font("body", 11)
+        f_tiny = assets.get_font("mono", 10)
+        f_btn = assets.get_font("display", 12)
+
+        px = self.panel_rect.x + _PANEL_PAD
+        pr = self.panel_rect.right - _PANEL_PAD
+        y = self.panel_rect.y
+
+        # Header
+        surface.blit(f_hdr.render("AI BRAIN", True, _GOLD), (px, y + 9))
+        verified = bool(info.get("path_verified", True))
+        status_txt = "Solvable" if verified else "Checking"
+        status_col = _SAGE if verified else _GOLD
+        st_s = f_small.render(status_txt, True, status_col)
+        st_r = st_s.get_rect(topright=(pr, y + 10))
+        surface.blit(st_s, st_r)
+        pygame.draw.circle(surface, status_col, (st_r.left - 7, st_r.centery), 3)
+
+        # Tabs
+        self._draw_tab(
+            surface,
+            self._tab_live_rect,
+            "Live",
+            self.active_tab == "live",
+            self._tab_live_rect.collidepoint(self._mouse_pos),
+            f_btn,
+        )
+        self._draw_tab(
+            surface,
+            self._tab_charts_rect,
+            "Charts",
+            self.active_tab == "charts",
+            self._tab_charts_rect.collidepoint(self._mouse_pos),
+            f_btn,
+        )
+
+        body_y = self._tab_live_rect.bottom + 10
+        if self.active_tab == "live":
+            self._render_live_tab(surface, director, info, px, pr, body_y, f_sec, f_body, f_small)
+        else:
+            self._render_charts_tab(surface, info, px, pr, body_y, f_sec, f_small, f_tiny)
+
+        # Footer divider + tactile vault buttons
+        fy = self.bot_btn.rect.top - 7
+        pygame.draw.line(surface, _DIVIDER, (px, fy), (pr, fy), 1)
+        self.bot_btn.accent = (104, 200, 148, 225) if bot_on else (112, 128, 152, 210)
+        self.bot_btn.render(surface, f_btn)
+        self.replan_btn.render(surface, f_btn)

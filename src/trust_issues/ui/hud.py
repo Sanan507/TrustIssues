@@ -286,21 +286,26 @@ class GameHUD:
         self.ai_toggle_btn.rect = pygame.Rect(ai_right - ai_w, 12, ai_w, 34)
         self.ai_toggle_btn.text = ai_pill_label
 
+        # Top-right AI Brain toggle plate (matches beveled slate-brass vault HUD)
         ai_on = bool(self.game_state.ai_debug_enabled)
         ai_rect = self.ai_toggle_btn.rect
         if ai_on:
-            ai_bg = (16, 46, 62, 238)
-            ai_br = (71, 219, 250, 255)
+            ai_bg = (30, 36, 46, 242)
+            ai_br = (230, 184, 66, 235)
         elif self.ai_toggle_btn.hovered:
-            ai_bg = (34, 42, 58, 238)
-            ai_br = (112, 168, 206, 220)
+            ai_bg = (38, 44, 58, 240)
+            ai_br = (214, 173, 76, 215)
         else:
             ai_bg = badge_bg
             ai_br = badge_border
         draw_glass_panel(surface, ai_rect, ai_bg, ai_br, radius=8, top_accent=ai_on)
-        dot_col = CYAN_ACCENT if ai_on else (122, 138, 160)
+        dot_col = (104, 194, 148) if ai_on else (118, 128, 146)
         pygame.draw.circle(surface, dot_col, (ai_rect.x + 13, ai_rect.centery), 3)
-        ai_txt = f_ai.render(ai_pill_label, True, CYAN_ACCENT if ai_on else (220, 226, 236))
+        if ai_on:
+            pygame.draw.circle(surface, (186, 242, 212), (ai_rect.x + 13, ai_rect.centery), 1)
+        ai_txt = f_ai.render(
+            ai_pill_label, True, (245, 237, 219) if ai_on else (206, 212, 224)
+        )
         surface.blit(ai_txt, ai_txt.get_rect(midleft=(ai_rect.x + 22, ai_rect.centery)))
 
         # Pause button

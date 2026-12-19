@@ -166,18 +166,46 @@ def test_ai_debug_overlay_full_and_fallback_telemetry() -> None:
 
     overlay.update((-1, -1))
     overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+    assert overlay.active_tab == "live"
     assert overlay.panel_rect.top >= 52  # clears top HUD bar
     assert overlay.panel_rect.right <= VIEWPORT_W
     assert overlay.panel_rect.bottom <= VIEWPORT_H
     assert overlay.bot_btn.rect.bottom <= overlay.panel_rect.bottom
     assert overlay.replan_btn.rect.bottom <= overlay.panel_rect.bottom
 
-    # Hover over sparkline and a stair bar to exercise interactive crosshairs/tooltips
-    overlay.update(overlay._spark_rect.center)
+    # Smart auto-anchor flips to top-left when an exit portal sits in upper-right quadrant
+    ur_portal_director = SimpleNamespace(
+        exit_portals=[SimpleNamespace(position=Vec2(1140.0, 220.0))],
+        stairs=[],
+        get_debug_telemetry=full_director.get_debug_telemetry,
+    )
+    overlay.render_card(canvas, ur_portal_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.left == 14
+
+    # Reset to top-right when portal is lower
     overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
-    if overlay._stair_bar_rects:
-        overlay.update(overlay._stair_bar_rects[2].center)
+    assert overlay.panel_rect.right == VIEWPORT_W - 14
+
+    # Switch to Charts tab and exercise all 4 sub-tabs + hover crosshairs/tooltips
+    ch_pos = overlay._tab_charts_rect.center
+    ch_down = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=ch_pos)
+    assert overlay.handle_event(ch_down, ch_pos) is True
+    assert overlay.active_tab == "charts"
+    overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
+
+    for sub in ("spikes", "walls", "platform", "stairs"):
+        sr = overlay._subtab_rects[sub]
+        sd = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=sr.center)
+        assert overlay.handle_event(sd, sr.center) is True
+        assert overlay.detail_subtab == sub
         overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+        if sub == "walls" and overlay._spark_rect.w > 10:
+            overlay.update(overlay._spark_rect.center)
+            overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+        if sub == "stairs" and overlay._stair_bar_rects:
+            overlay.update(overlay._stair_bar_rects[2].center)
+            overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
 
     # Button clicks work
     down = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=overlay.bot_btn.rect.center)
@@ -192,10 +220,15 @@ def test_ai_debug_overlay_full_and_fallback_telemetry() -> None:
     assert overlay.handle_event(rup, overlay.replan_btn.rect.center) is True
     assert replanned is True
 
-    # Minimal fallback telemetry dict renders cleanly with defaults
+    # Minimal fallback telemetry dict renders cleanly on both tabs
     gs.set_bot_player_enabled(False)
     minimal_director = SimpleNamespace(get_debug_telemetry=lambda: {"path_verified": False})
+    overlay.active_tab = "live"
     overlay.update((-1, -1))
+    overlay.render_card(canvas, minimal_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
+    overlay.active_tab = "charts"
+    overlay.detail_subtab = "walls"
     overlay.render_card(canvas, minimal_director, assets)  # type: ignore[arg-type]
     assert overlay.panel_rect.bottom <= VIEWPORT_H
 
