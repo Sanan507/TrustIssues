@@ -1,4 +1,4 @@
-"""Tests for level JSON loading and LevelSolvabilityChecker across all 5 stages."""
+"""Tests for level JSON loading and LevelSolvabilityChecker across all 6 stages."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from trust_issues.math_utils import RectF, Vec2
 from trust_issues.storage import LocalStorage
 
 
-def test_all_five_levels_load_and_are_solvable() -> None:
+def test_all_six_levels_load_and_are_solvable() -> None:
     expected_tiles = {1: 175, 2: 182, 3: 177, 4: 197, 5: 176, 6: 197}
     for lvl in range(1, 7):
         data = load_level_data(lvl)

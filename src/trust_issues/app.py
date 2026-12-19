@@ -106,19 +106,56 @@ class TrustIssuesApp:
 
         self._prev_jump_held: bool = False
         self._prev_dash_held: bool = False
+        self._latched_jump_pressed: bool = False
+        self._latched_jump_released: bool = False
+        self._latched_dash_pressed: bool = False
 
         if bot_enabled:
             self.game_state.set_bot_player_enabled(True)
         if start_level is not None:
             self._start_level_from_select(start_level)
 
+    def _clear_input_latches(self) -> None:
+        self._latched_jump_pressed = False
+        self._latched_jump_released = False
+        self._latched_dash_pressed = False
+
+    def _jump_keys(self) -> tuple[int, ...]:
+        kb = self.game_state.key_bindings
+        primary = kb["jump"]
+        if primary == pygame.K_SPACE:
+            return (primary, pygame.K_w, pygame.K_UP)
+        return (primary,)
+
+    def _dash_keys(self) -> tuple[int, ...]:
+        kb = self.game_state.key_bindings
+        primary = kb["dash"]
+        if primary == pygame.K_LSHIFT:
+            return (primary, pygame.K_RSHIFT, pygame.K_k, pygame.K_x)
+        return (primary,)
+
+    def _create_hud(self) -> GameHUD:
+        try:
+            return GameHUD(
+                self.game_state,
+                on_pause=self._open_pause,
+                on_toggle_ai_debug=self._toggle_ai_debug,
+            )
+        except TypeError:
+            return GameHUD(
+                self.game_state,
+                on_pause=self._open_pause,
+            )
+
     # ------------------------------------------------------------------
     # NAVIGATION & ACTIONS
     # ------------------------------------------------------------------
     def go_to_title(self) -> None:
         self.game_state.is_running_timer = False
+        self.game_state.stage_intro_active = False
         self.paused = False
         self.pause_overlay.visible = False
+        self._clear_input_latches()
         if self.hud is not None:
             self.hud.cleanup()
             self.hud = None
@@ -218,6 +255,7 @@ class TrustIssuesApp:
         def _swap() -> pygame.Surface:
             self.paused = False
             self.pause_overlay.visible = False
+            self._clear_input_latches()
             self.game_state.begin_level(lvl, reset_level_stats=reset_level_stats)
             self.game_state.stage_intro_pending = True
             if self.hud is not None:
@@ -225,10 +263,8 @@ class TrustIssuesApp:
             self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets)
             self.director.on_respawn = self._respawn_with_shatter
             self.director.on_level_cleared.append(self._on_stage_cleared)
-            self.hud = GameHUD(
-                self.game_state,
-                on_pause=self._open_pause,
-            )
+            self.hud = self._create_hud()
+            self.game_state.stage_intro_active = bool(getattr(self.hud, "is_intro_active", False))
             self.mode = "play"
             self.render_to_canvas(include_shatter=False)
             return self.canvas.copy()
@@ -296,6 +332,8 @@ class TrustIssuesApp:
         outcome = self.game_state.complete_current_level()
         if outcome == "next_level":
             def _to_level_clear() -> pygame.Surface:
+                self.game_state.stage_intro_active = False
+                self._clear_input_latches()
                 if self.hud is not None:
                     self.hud.cleanup()
                     self.hud = None
@@ -320,6 +358,8 @@ class TrustIssuesApp:
         else:
 
             def _to_victory() -> pygame.Surface:
+                self.game_state.stage_intro_active = False
+                self._clear_input_latches()
                 if self.hud is not None:
                     self.hud.cleanup()
                     self.hud = None
@@ -345,6 +385,7 @@ class TrustIssuesApp:
     def _open_pause(self) -> None:
         if self.game_state.is_transitioning or self.mode != "play":
             return
+        self._clear_input_latches()
         self.paused = True
         self.pause_overlay.open()
 
@@ -370,7 +411,8 @@ class TrustIssuesApp:
             return
 
         mpos = self._window_to_canvas(pygame.mouse.get_pos())
-        if self.shatter.active:
+        if self.shatter.active or self.zoom_transition.active:
+            self._clear_input_latches()
             return
 
         if self.mode == "title":
@@ -412,6 +454,15 @@ class TrustIssuesApp:
                 return
             if self.debug_overlay.handle_event(event, mpos):
                 return
+            if not self.game_state.is_transitioning:
+                if event.type == pygame.KEYDOWN and not getattr(event, "repeat", False):
+                    if event.key in self._jump_keys():
+                        self._latched_jump_pressed = True
+                    elif event.key in self._dash_keys():
+                        self._latched_dash_pressed = True
+                elif event.type == pygame.KEYUP:
+                    if event.key in self._jump_keys():
+                        self._latched_jump_released = True
 
     def step(self, dt: float) -> None:
         mpos = self._window_to_canvas(pygame.mouse.get_pos()) if not self.headless else (0, 0)
@@ -427,6 +478,9 @@ class TrustIssuesApp:
         elif self.mode == "level_clear":
             self.level_clear_screen.update(mpos, dt)
         elif self.mode == "play":
+            self.game_state.stage_intro_active = bool(
+                self.hud is not None and getattr(self.hud, "is_intro_active", False)
+            )
             self.game_state.tick_timer(dt, self.paused)
             if self.paused:
                 self.pause_overlay.update(mpos, dt)
@@ -434,41 +488,44 @@ class TrustIssuesApp:
 
             keys = pygame.key.get_pressed() if not self.headless else ()
             if keys:
-                #read player movement and action keys from saved key bindings
+                # read player movement and action keys from saved key bindings
                 kb = self.game_state.key_bindings
                 move = 0.0
                 if keys[kb["move_left"]] or (kb["move_left"] == pygame.K_a and keys[pygame.K_LEFT]):
                     move -= 1.0
                 if keys[kb["move_right"]] or (kb["move_right"] == pygame.K_d and keys[pygame.K_RIGHT]):
                     move += 1.0
-                jump_held = bool(
-                    keys[kb["jump"]]
-                    or (kb["jump"] == pygame.K_SPACE and (keys[pygame.K_w] or keys[pygame.K_UP]))
-                )
-                dash_held = bool(
-                    keys[kb["dash"]]
-                    or (
-                        kb["dash"] == pygame.K_LSHIFT
-                        and (keys[pygame.K_RSHIFT] or keys[pygame.K_k] or keys[pygame.K_x])
-                    )
-                )
+                jump_held = bool(any(keys[k] for k in self._jump_keys()))
+                dash_held = bool(any(keys[k] for k in self._dash_keys()))
             else:
                 move = 0.0
                 jump_held = False
                 dash_held = False
 
-            jump_just_pressed = jump_held and not self._prev_jump_held
-            jump_just_released = (not jump_held) and self._prev_jump_held
-            dash_just_pressed = dash_held and not self._prev_dash_held
+            edge_jump_pressed = jump_held and not self._prev_jump_held
+            edge_jump_released = (not jump_held) and self._prev_jump_held
+            edge_dash_pressed = dash_held and not self._prev_dash_held
             self._prev_jump_held = jump_held
             self._prev_dash_held = dash_held
 
+            jump_just_pressed = self._latched_jump_pressed or edge_jump_pressed
+            jump_just_released = self._latched_jump_released or edge_jump_released
+            dash_just_pressed = self._latched_dash_pressed or edge_dash_pressed
+
             if self.director is not None and not self.shatter.active and not self.zoom_transition.active:
-                self.director.step(dt, move, jump_just_pressed, jump_just_released, dash_just_pressed)
+                hitstop = float(getattr(self.director, "hitstop_timer", 0.0)) if not self.headless else 0.0
+                if hitstop > 0.0:
+                    self.director.hitstop_timer = max(0.0, hitstop - dt)
+                else:
+                    self._clear_input_latches()
+                    self.director.step(dt, move, jump_just_pressed, jump_just_released, dash_just_pressed)
+            elif self.shatter.active or self.zoom_transition.active:
+                self._clear_input_latches()
 
             if self.hud is not None:
                 dismiss = abs(move) > 0.1 or jump_just_pressed or dash_just_pressed
                 self.hud.update(dt, mpos, dismiss)
+                self.game_state.stage_intro_active = bool(getattr(self.hud, "is_intro_active", False))
             self.debug_overlay.update(mpos)
 
     def render_to_canvas(self, include_shatter: bool = True) -> pygame.Surface:

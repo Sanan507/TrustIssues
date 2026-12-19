@@ -894,11 +894,89 @@ class TrapStairs:
         sw = int(self.STEP_SIZE.x)
         sh = int(self.STEP_SIZE.y)
         base_tile = assets.get_scaled("sprites/tile_block.png", sw, sh)
+        pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() * 0.014) if pygame.get_init() else 0.7
+
         for i in range(3):
             center = self.position + self._step_pos_cur[i] + self._step_vis_off[i]
-            tile = assets.tint_surface(base_tile, self._step_mod[i])
-            rect = tile.get_rect(center=(int(round(center.x)), int(round(center.y))))
+            cx = int(round(center.x))
+            cy = int(round(center.y))
+            rect = pygame.Rect(cx - sw // 2, cy - sh // 2, sw, sh)
+
+            if not self._step_active[i]:
+                # Ghost dashed slot outline for inactive stair steps
+                ghost = pygame.Surface((sw + 4, sh + 4), pygame.SRCALPHA)
+                inner = pygame.Rect(2, 2, sw, sh)
+                pygame.draw.rect(ghost, (22, 28, 42, 68), inner, border_radius=3)
+                dash = 5
+                gap = 4
+                dash_col = (158, 174, 206, 138)
+                x = inner.left
+                while x < inner.right:
+                    x2 = min(inner.right, x + dash)
+                    pygame.draw.line(ghost, dash_col, (x, inner.top), (x2, inner.top), 1)
+                    pygame.draw.line(ghost, dash_col, (x, inner.bottom - 1), (x2, inner.bottom - 1), 1)
+                    x += dash + gap
+                y = inner.top
+                while y < inner.bottom:
+                    y2 = min(inner.bottom, y + dash)
+                    pygame.draw.line(ghost, dash_col, (inner.left, y), (inner.left, y2), 1)
+                    pygame.draw.line(ghost, dash_col, (inner.right - 1, y), (inner.right - 1, y2), 1)
+                    y += dash + gap
+                surface.blit(ghost, (rect.left - 2, rect.top - 2))
+                continue
+
+            # Underside drop shadow
+            shadow = pygame.Surface((sw, sh), pygame.SRCALPHA)
+            pygame.draw.rect(shadow, (12, 14, 22, 118), shadow.get_rect(), border_radius=3)
+            surface.blit(shadow, (rect.left, rect.top + 4))
+
+            # Beveled stone body
+            if self.state == "TELEGRAPH":
+                tint: tuple[int, int, int, int] = (255, int(lerpf(188, 224, pulse)), 112, 255)
+            elif self.state == "REWINDING":
+                tint = (168, 232, 255, 255)
+            elif self.state == "SHIFTED":
+                tint = (232, 222, 248, 255)
+            else:
+                tint = (204, 198, 212, 255)
+
+            tile = assets.tint_surface(base_tile, tint)
             surface.blit(tile, rect)
-            if self._step_active[i]:
-                acc_rect = pygame.Rect(rect.left + 2, rect.top, sw - 4, 3)
-                pygame.draw.rect(surface, (224, 173, 71), acc_rect)
+
+            # Stone bevel edges + outer frame
+            pygame.draw.rect(surface, (42, 46, 62), rect, width=1, border_radius=2)
+            pygame.draw.line(
+                surface, (238, 234, 226), (rect.left + 1, rect.top + 4), (rect.left + 1, rect.bottom - 2)
+            )
+            pygame.draw.line(
+                surface, (62, 58, 72), (rect.left + 2, rect.bottom - 2), (rect.right - 2, rect.bottom - 2)
+            )
+            pygame.draw.line(
+                surface, (62, 58, 72), (rect.right - 2, rect.top + 4), (rect.right - 2, rect.bottom - 2)
+            )
+
+            # Gold mechanical top trim with specular highlight
+            gold_trim = pygame.Rect(rect.left + 1, rect.top + 1, sw - 2, 4)
+            pygame.draw.rect(surface, (234, 184, 72), gold_trim)
+            pygame.draw.line(
+                surface,
+                (255, 238, 162),
+                (gold_trim.left + 2, gold_trim.top),
+                (gold_trim.right - 3, gold_trim.top),
+            )
+
+            # Corner brass rivets
+            for rx in (rect.left + 4, rect.right - 5):
+                pygame.draw.circle(surface, (242, 198, 96), (rx, rect.bottom - 5), 1)
+
+            # Glowing rune strip during telegraph / shift / rewind
+            if self.state in ("TELEGRAPH", "SHIFTED", "REWINDING"):
+                if self.state == "TELEGRAPH":
+                    rune_col = (255, int(lerpf(120, 218, pulse)), 64, int(lerpf(155, 250, pulse)))
+                elif self.state == "REWINDING":
+                    rune_col = (104, 226, 255, 215)
+                else:
+                    rune_col = (252, 208, 92, int(lerpf(120, 210, pulse)))
+                rune_surf = pygame.Surface((sw - 12, 4), pygame.SRCALPHA)
+                pygame.draw.rect(rune_surf, rune_col, rune_surf.get_rect(), border_radius=2)
+                surface.blit(rune_surf, (rect.left + 6, rect.centery + 1))

@@ -1,4 +1,4 @@
-"""In-game HUD: stage badges, dash bar, top buttons, agent chatter feed, and stage intro."""
+"""In-game HUD: stage badges, dash bar, AI toggle & pause buttons, feed toast, intro, and control strip."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Callable
 
 import pygame
 
-from ..config import GEARS_PER_LEVEL, VIEWPORT_W
+from ..config import CYAN_ACCENT, GEARS_PER_LEVEL, VIEWPORT_H, VIEWPORT_W
+from ..game_state import format_key_name
 from ..math_utils import clamp
 from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
 
@@ -16,14 +17,16 @@ if TYPE_CHECKING:
 
 
 class GameHUD:
-    """Renders and handles the top HUD bar, feed toast, and stage-start story card."""
+    """Renders and handles the top HUD bar, feed toast, stage intro card, and Stage 1 control strip."""
 
     def __init__(
         self,
         game_state: GameState,
         on_pause: Callable[[], None],
+        on_toggle_ai_debug: Callable[[], None] | None = None,
     ) -> None:
         self.game_state = game_state
+        self._on_toggle_ai_debug = on_toggle_ai_debug
         self._dash_ratio: float = 1.0
         self._dash_ready: bool = True
 
@@ -35,6 +38,12 @@ class GameHUD:
         self._intro_timer: float = 0.0
         self._intro_alpha: float = 1.0
         self._intro_info: dict[str, object] = {}
+        self.intro_rect = pygame.Rect((VIEWPORT_W - 560) // 2, VIEWPORT_H - 134, 560, 114)
+
+        self._controls_strip_alpha: float = 1.0
+        self._controls_strip_fading: bool = False
+        self._controls_strip_grace: float = 0.0
+        self._last_level_seen: int = self.game_state.current_level
 
         self.pause_btn = Button(
             rect=pygame.Rect(VIEWPORT_W - 54, 12, 38, 34),
@@ -43,10 +52,27 @@ class GameHUD:
             style="glass",
             font_size=14,
         )
+        self.ai_toggle_btn = Button(
+            rect=pygame.Rect(VIEWPORT_W - 54 - 8 - 84, 12, 84, 34),
+            text="AI (F3)",
+            on_click=self._handle_ai_toggle,
+            style="glass",
+            font_size=12,
+        )
 
         self.game_state.on_feed.append(self._on_feed)
         self.game_state.on_dash_state.append(self._on_dash_state)
         self.maybe_show_stage_intro()
+
+    @property
+    def is_intro_active(self) -> bool:
+        return self._intro_active
+
+    def _handle_ai_toggle(self) -> None:
+        if self._on_toggle_ai_debug is not None:
+            self._on_toggle_ai_debug()
+        else:
+            self.game_state.set_ai_debug_enabled(not self.game_state.ai_debug_enabled)
 
     def cleanup(self) -> None:
         if self._on_feed in self.game_state.on_feed:
@@ -64,6 +90,11 @@ class GameHUD:
         self._dash_ready = is_ready
 
     def maybe_show_stage_intro(self) -> None:
+        self._last_level_seen = self.game_state.current_level
+        if self.game_state.current_level == 1:
+            self._controls_strip_alpha = 1.0
+            self._controls_strip_fading = False
+            self._controls_strip_grace = 0.0
         if not self.game_state.stage_intro_pending:
             return
         self.game_state.stage_intro_pending = False
@@ -73,13 +104,25 @@ class GameHUD:
         self._intro_alpha = 1.0
 
     def dismiss_stage_intro(self) -> None:
-        self._intro_active = False
+        if self._intro_active:
+            self._intro_active = False
+            self._controls_strip_grace = 0.25
 
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
+        if self.ai_toggle_btn.handle_event(event, mouse_pos):
+            return True
         return self.pause_btn.handle_event(event, mouse_pos)
 
     def update(self, delta: float, mouse_pos: tuple[int, int], dismiss_pressed: bool) -> None:
+        if self.game_state.current_level != self._last_level_seen:
+            self._last_level_seen = self.game_state.current_level
+            if self.game_state.current_level == 1:
+                self._controls_strip_alpha = 1.0
+                self._controls_strip_fading = False
+                self._controls_strip_grace = 0.0
+
         self.pause_btn.update_hover(mouse_pos)
+        self.ai_toggle_btn.update_hover(mouse_pos)
 
         if self._feed_timer > 0.0:
             self._feed_timer = max(0.0, self._feed_timer - delta)
@@ -88,6 +131,84 @@ class GameHUD:
             self._intro_timer -= delta
             if self._intro_timer <= 0.0 or dismiss_pressed:
                 self._intro_active = False
+                self._controls_strip_grace = 0.25
+        elif self.game_state.current_level == 1:
+            if self._controls_strip_grace > 0.0:
+                self._controls_strip_grace = max(0.0, self._controls_strip_grace - delta)
+            elif dismiss_pressed and not self._controls_strip_fading:
+                self._controls_strip_fading = True
+            if self._controls_strip_fading and self._controls_strip_alpha > 0.0:
+                self._controls_strip_alpha = max(0.0, self._controls_strip_alpha - delta * 1.6)
+
+    def _build_control_hints(self) -> list[tuple[str, str]]:
+        kb = getattr(self.game_state, "key_bindings", {})
+        lk = kb.get("move_left", pygame.K_a)
+        rk = kb.get("move_right", pygame.K_d)
+        if lk == pygame.K_a and rk == pygame.K_d:
+            move_lbl = "A/D"
+        else:
+            move_lbl = f"{format_key_name(lk)}/{format_key_name(rk)}"
+        jump_lbl = format_key_name(kb.get("jump", pygame.K_SPACE))
+        raw_dash = kb.get("dash", pygame.K_LSHIFT)
+        dash_lbl = "Shift" if raw_dash in (pygame.K_LSHIFT, pygame.K_RSHIFT) else format_key_name(raw_dash)
+        retry_lbl = format_key_name(kb.get("retry", pygame.K_r))
+        ai_lbl = format_key_name(kb.get("ai_debug", pygame.K_F3))
+        bot_lbl = format_key_name(kb.get("bot_toggle", pygame.K_b))
+        return [
+            (move_lbl, "Move"),
+            (jump_lbl, "Jump"),
+            (dash_lbl, "Dash"),
+            (retry_lbl, "Retry"),
+            (ai_lbl, "AI Telemetry"),
+            (bot_lbl, "Bot"),
+        ]
+
+    def _render_control_strip(self, surface: pygame.Surface, assets: AssetManager) -> None:
+        if self._controls_strip_alpha <= 0.01:
+            return
+        hints = self._build_control_hints()
+        f_key = assets.get_font("mono", 11)
+        f_lbl = assets.get_font("body", 12)
+        item_gap = 12
+        pad_x = 14
+        strip_h = 30
+
+        item_widths: list[int] = []
+        total_w = pad_x * 2 - item_gap
+        for key_txt, desc_txt in hints:
+            kw = f_key.size(key_txt)[0] + 10
+            lw = f_lbl.size(desc_txt)[0]
+            iw = kw + 5 + lw
+            item_widths.append(iw)
+            total_w += iw + item_gap
+
+        strip_surf = pygame.Surface((total_w + 16, strip_h + 16), pygame.SRCALPHA)
+        local_rect = pygame.Rect(8, 6, total_w, strip_h)
+        draw_glass_panel(
+            strip_surf,
+            local_rect,
+            (15, 20, 31, 224),
+            (71, 219, 250, 145),
+            radius=8,
+            top_accent=True,
+        )
+
+        ix = local_rect.x + pad_x
+        for (key_txt, desc_txt), iw in zip(hints, item_widths):
+            kw = f_key.size(key_txt)[0] + 10
+            krect = pygame.Rect(ix, local_rect.y + 6, kw, 18)
+            pygame.draw.rect(strip_surf, (28, 38, 56), krect, border_radius=4)
+            pygame.draw.rect(strip_surf, (94, 128, 168), krect, width=1, border_radius=4)
+            ks = f_key.render(key_txt, True, CYAN_ACCENT)
+            strip_surf.blit(ks, ks.get_rect(center=krect.center))
+            ls = f_lbl.render(desc_txt, True, (224, 232, 242))
+            strip_surf.blit(ls, ls.get_rect(midleft=(krect.right + 5, local_rect.centery)))
+            ix += iw + item_gap
+
+        strip_surf.set_alpha(int(round(clamp(self._controls_strip_alpha, 0.0, 1.0) * 255)))
+        dest_x = (VIEWPORT_W - total_w) // 2 - 8
+        dest_y = VIEWPORT_H - 46 - 6
+        surface.blit(strip_surf, (dest_x, dest_y))
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         f_disp = assets.get_font("display", 15)
@@ -155,14 +276,37 @@ class GameHUD:
         dcol = (107, 240, 255) if self._dash_ready else (166, 173, 189)
         surface.blit(f_dash.render(dlbl, True, dcol), (x + 82, y + 9))
 
-        #pause button
+        # Top-right AI quick-toggle pill (tracks configured ai_debug key binding)
+        kb = getattr(self.game_state, "key_bindings", {})
+        ai_key_lbl = format_key_name(kb.get("ai_debug", pygame.K_F3))
+        ai_pill_label = f"AI ({ai_key_lbl})"
+        f_ai = assets.get_font("display", 12)
+        ai_w = max(84, 30 + f_ai.size(ai_pill_label)[0])
+        ai_right = self.pause_btn.rect.left - 8
+        self.ai_toggle_btn.rect = pygame.Rect(ai_right - ai_w, 12, ai_w, 34)
+        self.ai_toggle_btn.text = ai_pill_label
+
+        ai_on = bool(self.game_state.ai_debug_enabled)
+        ai_rect = self.ai_toggle_btn.rect
+        if ai_on:
+            ai_bg = (16, 46, 62, 238)
+            ai_br = (71, 219, 250, 255)
+        elif self.ai_toggle_btn.hovered:
+            ai_bg = (34, 42, 58, 238)
+            ai_br = (112, 168, 206, 220)
+        else:
+            ai_bg = badge_bg
+            ai_br = badge_border
+        draw_glass_panel(surface, ai_rect, ai_bg, ai_br, radius=8, top_accent=ai_on)
+        dot_col = CYAN_ACCENT if ai_on else (122, 138, 160)
+        pygame.draw.circle(surface, dot_col, (ai_rect.x + 13, ai_rect.centery), 3)
+        ai_txt = f_ai.render(ai_pill_label, True, CYAN_ACCENT if ai_on else (220, 226, 236))
+        surface.blit(ai_txt, ai_txt.get_rect(midleft=(ai_rect.x + 22, ai_rect.centery)))
+
+        # Pause button
         f_btn = assets.get_font("display", 14)
         self.pause_btn.render(surface, f_btn)
-        #draw grey || pause bars
-        if self.pause_btn.hovered:
-            p_col = (216, 222, 232)
-        else:
-            p_col = (168, 176, 190)
+        p_col = (216, 222, 232) if self.pause_btn.hovered else (168, 176, 190)
         pcx, pcy = self.pause_btn.rect.center
         pygame.draw.rect(surface, p_col, pygame.Rect(pcx - 5, pcy - 7, 4, 14), border_radius=1)
         pygame.draw.rect(surface, p_col, pygame.Rect(pcx + 1, pcy - 7, 4, 14), border_radius=1)
@@ -177,16 +321,17 @@ class GameHUD:
             ftxt = f_body.render(self._feed_text, True, (242, 244, 248))
             surface.blit(ftxt, ftxt.get_rect(center=frect.center))
 
-        # Stage-start story beat
+        # Stage-start story beat (bottom-center so top-half agents and gears stay unobstructed)
         if self._intro_active and self._intro_info:
             card_w = 560
             card_h = 114
-            crect = pygame.Rect((VIEWPORT_W - card_w) // 2, 92, card_w, card_h)
+            crect = pygame.Rect((VIEWPORT_W - card_w) // 2, VIEWPORT_H - 134, card_w, card_h)
+            self.intro_rect = crect
             accent = self._intro_info.get("color", (242, 199, 61))
             draw_glass_panel(
                 surface,
                 crect,
-                (33, 36, 48, 238),
+                (22, 27, 40, 240),
                 (*accent, 255),  # type: ignore[misc]
                 radius=14,
                 top_accent=False,
@@ -207,5 +352,7 @@ class GameHUD:
                 surface.blit(f_bdy.render(line, True, (242, 240, 232)), (crect.x + 86, by))
                 by += 20
 
-            hint = f_hint.render("Move or jump to dismiss", True, (158, 173, 199))
+            hint = f_hint.render("Timer paused — move or jump to start", True, (158, 173, 199))
             surface.blit(hint, (crect.x + 86, crect.bottom - 24))
+        elif self.game_state.current_level == 1:
+            self._render_control_strip(surface, assets)

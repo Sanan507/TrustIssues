@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import array
+import math
+import random
 from pathlib import Path
 
 import pygame
@@ -42,6 +45,7 @@ class AudioManager:
         self.sfx_volume: float = 1.0
         self._ready: bool = False
         self._sfx: dict[str, pygame.mixer.Sound] = {}
+        self._sfx_variants: dict[str, list[tuple[float, pygame.mixer.Sound]]] = {}
         self._last_play_ms: dict[str, int] = {}
 
         if not self.headless:
@@ -58,6 +62,7 @@ class AudioManager:
                     snd = pygame.mixer.Sound(str(p))
                     snd.set_volume(0.63)
                     self._sfx[key] = snd
+                    self._sfx_variants[key] = self._build_pitch_variants(snd)
             bgm = self.assets_dir / "audio/bgm_arena.ogg"
             if bgm.exists():
                 pygame.mixer.music.load(str(bgm))
@@ -113,24 +118,110 @@ class AudioManager:
     def set_sfx_volume(self, volume):
         self.sfx_volume = max(0.0, min(1.0, float(volume)))
 
+    @staticmethod
+    def _resample_pcm16(raw: bytes, channels: int, rate: float) -> bytes:
+        samples = array.array("h")
+        samples.frombytes(raw)
+        if channels <= 0 or len(samples) < channels * 2:
+            return raw
+        num_frames = len(samples) // channels
+        out_frames = max(1, int(math.floor(num_frames / rate)))
+        out = array.array("h", [0] * (out_frames * channels))
+        last_frame = num_frames - 1
+        for i in range(out_frames):
+            src_pos = i * rate
+            i0 = int(src_pos)
+            if i0 >= last_frame:
+                i0 = last_frame
+                i1 = last_frame
+                frac = 0.0
+            else:
+                i1 = i0 + 1
+                frac = src_pos - i0
+            inv = 1.0 - frac
+            base0 = i0 * channels
+            base1 = i1 * channels
+            out_base = i * channels
+            for ch in range(channels):
+                val = int(round(samples[base0 + ch] * inv + samples[base1 + ch] * frac))
+                if val > 32767:
+                    val = 32767
+                elif val < -32768:
+                    val = -32768
+                out[out_base + ch] = val
+        return out.tobytes()
+
+    @classmethod
+    def _build_pitch_variants(
+        cls,
+        snd: pygame.mixer.Sound,
+        rates: tuple[float, ...] = (0.94, 0.97, 1.0, 1.03, 1.06),
+    ) -> list[tuple[float, pygame.mixer.Sound]]:
+        variants: list[tuple[float, pygame.mixer.Sound]] = [(1.0, snd)]
+        try:
+            init = pygame.mixer.get_init()
+            if init is None:
+                return variants
+            _freq, fmt, channels = init
+            if fmt != -16 or channels not in (1, 2):
+                return variants
+            raw = snd.get_raw()
+            num_frames = len(raw) // (2 * channels)
+            if num_frames < 16 or num_frames > 150_000:
+                return variants
+            built: list[tuple[float, pygame.mixer.Sound]] = []
+            for rate in rates:
+                if abs(rate - 1.0) < 1e-4:
+                    built.append((1.0, snd))
+                else:
+                    resampled = cls._resample_pcm16(raw, channels, rate)
+                    var_snd = pygame.mixer.Sound(buffer=resampled)
+                    var_snd.set_volume(0.63)
+                    built.append((rate, var_snd))
+            return built
+        except Exception:
+            return variants
+
+    def _pick_variant(
+        self,
+        sfx_name: str,
+        base_snd: pygame.mixer.Sound,
+        pitch_variance: float,
+    ) -> pygame.mixer.Sound:
+        if pitch_variance <= 0.001:
+            return base_snd
+        variants = self._sfx_variants.get(sfx_name)
+        if not variants or len(variants) <= 1:
+            return base_snd
+        span = min(0.15, float(pitch_variance))
+        eligible = [s for rate, s in variants if abs(rate - 1.0) <= span + 1e-4]
+        if not eligible:
+            return base_snd
+        if len(eligible) == 1:
+            return eligible[0]
+        return random.choice(eligible)
+
     def play_sfx(
         self,
         sfx_name: str,
         _pitch_variance: float = 0.05,
         volume_offset_db: float = 0.0,
     ) -> None:
-        if self.sfx_muted or not self._ready:
+        if self.sfx_muted or not self._ready or self.sfx_volume <= 0.001:
             return
         snd = self._sfx.get(sfx_name)
         if snd is None:
             return
         now = pygame.time.get_ticks()
-        if now - self._last_play_ms.get(sfx_name, 0) < 45:
+        if now - self._last_play_ms.get(sfx_name, -1000) < 45:
+            return
+        vol = max(0.0, min(1.0, 0.63 * self.sfx_volume * (10.0 ** (volume_offset_db / 20.0))))
+        if vol <= 0.001:
             return
         self._last_play_ms[sfx_name] = now
+        chosen = self._pick_variant(sfx_name, snd, _pitch_variance)
         try:
-            vol = max(0.05, min(1.0, 0.63 * self.sfx_volume * (10.0 ** (volume_offset_db / 20.0))))
-            snd.set_volume(vol)
-            snd.play()
+            chosen.set_volume(vol)
+            chosen.play()
         except pygame.error:
             pass

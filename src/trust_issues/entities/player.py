@@ -52,12 +52,14 @@ class PlayerExplorer:
         spawn_pos: Vec2,
         game_state: GameState | None = None,
         audio: AudioManager | None = None,
+        initial_facing: int = 1,
     ) -> None:
         self.spawn_position = spawn_pos
         self.position = spawn_pos
         self.velocity = Vec2(0.0, 0.0)
         self.game_state = game_state
         self.audio = audio
+        self.initial_facing: int = -1 if initial_facing < 0 else 1
 
         self.gravity_dir: int = 1
         self.is_dead: bool = False
@@ -72,7 +74,7 @@ class PlayerExplorer:
         self._dash_dir: int = 1
         self._trail_accum: float = 0.0
         self._was_on_floor: bool = False
-        self._facing: int = 1
+        self._facing: int = self.initial_facing
         self._air_debounce: int = 0
         self._squash: Vec2 = Vec2(1.0, 1.0)
         self._visual_scale_y: float = 1.0
@@ -90,6 +92,9 @@ class PlayerExplorer:
         self._bot_dash_pressed: bool = False
 
         self.on_died: list[Callable[[str], None]] = []
+        self.on_jump: list[Callable[[Vec2, int], None]] = []
+        self.on_land: list[Callable[[Vec2, int, float], None]] = []
+        self.on_dash: list[Callable[[Vec2, int], None]] = []
         if self.game_state is not None:
             self.game_state.emit_dash_state(1.0, True)
 
@@ -156,12 +161,6 @@ class PlayerExplorer:
             if self.game_state is not None:
                 self.game_state.emit_dash_state(dash_ratio, self._dash_cooldown_timer <= 0.0)
 
-        if self.on_floor and not self._was_on_floor and abs(self.velocity.y) > 90.0:
-            if self.audio is not None:
-                self.audio.play_sfx("land", 0.08, -3.0)
-            self._squash = Vec2(1.16, 0.85)
-        self._was_on_floor = self.on_floor
-
         if self.on_floor:
             self._coyote_timer = COYOTE_TIME
             self._air_debounce = 0
@@ -201,6 +200,8 @@ class PlayerExplorer:
             if self.game_state is not None:
                 self.game_state.emit_dash_state(0.0, False)
             self._spawn_dash_afterimage()
+            for cb in self.on_dash:
+                cb(self.position, self._dash_dir)
 
         if self._dash_timer > 0.0:
             self._dash_timer -= delta
@@ -213,6 +214,7 @@ class PlayerExplorer:
                 vx = float(self._dash_dir) * MOVE_SPEED * (1.0 if abs(move_input) > 0.05 else 0.72)
                 self.velocity = Vec2(vx, self.velocity.y)
             self._move_and_slide(delta, solid_rects)
+            self._was_on_floor = self.on_floor
             self._update_animation(delta)
             return
 
@@ -238,6 +240,8 @@ class PlayerExplorer:
             self._squash = Vec2(0.84, 1.18)
             if self.audio is not None:
                 self.audio.play_sfx("jump", 0.07)
+            for cb in self.on_jump:
+                cb(self.position, self.gravity_dir)
 
         if jump_just_released and vy * float(self.gravity_dir) < -85.0:
             vy *= 0.46
@@ -255,9 +259,89 @@ class PlayerExplorer:
         else:
             vy = max(vy, -MAX_FALL_SPEED)
 
+        pre_slide_vy = vy
         self.velocity = Vec2(vx, vy)
         self._move_and_slide(delta, solid_rects)
+        if not self.is_dead and self.on_floor and not self._was_on_floor and abs(pre_slide_vy) > 90.0:
+            if self.audio is not None:
+                self.audio.play_sfx("land", 0.08, -3.0)
+            self._squash = Vec2(1.16, 0.85)
+            for cb in self.on_land:
+                cb(self.position, self.gravity_dir, abs(pre_slide_vy))
+        self._was_on_floor = self.on_floor
         self._update_animation(delta)
+
+    @staticmethod
+    def _is_trap_wall(owner: Any) -> bool:
+        return owner is not None and (
+            type(owner).__name__ == "TrapWall" or getattr(owner, "move_offset", None) is not None
+        )
+
+    @classmethod
+    def _is_moving_trap_wall(cls, owner: Any) -> bool:
+        if not cls._is_trap_wall(owner):
+            return False
+        fd = getattr(owner, "frame_delta", None)
+        if fd is not None and (abs(fd.x) > 1e-4 or abs(fd.y) > 1e-4):
+            return True
+        return getattr(owner, "state", "") in ("MOVING", "MOVING_HOME", "REWINDING")
+
+    @staticmethod
+    def _check_wall_crush(
+        box: RectF,
+        axis: str,
+        pinch_walls: list[tuple[RectF, Any]],
+        solid_rects: list[tuple[RectF, Any]],
+    ) -> bool:
+        if not pinch_walls:
+            return False
+        box_cx = box.center.x
+        box_cy = box.center.y
+        for wall_sr, wall_owner in pinch_walls:
+            wall_ox = min(box.right, wall_sr.right) - max(box.left, wall_sr.left)
+            wall_oy = min(box.bottom, wall_sr.bottom) - max(box.top, wall_sr.top)
+            still_in_wall = wall_ox > 1.5 and wall_oy > 1.5
+            for other_sr, other_owner in solid_rects:
+                if other_owner is wall_owner and other_sr == wall_sr:
+                    continue
+                if other_owner is not None and other_owner is wall_owner:
+                    continue
+                # Direct overlap: pushing out of the moving wall left player pinned inside another solid.
+                ox = min(box.right, other_sr.right) - max(box.left, other_sr.left)
+                oy = min(box.bottom, other_sr.bottom) - max(box.top, other_sr.top)
+                if ox > 1.5 and oy > 1.5:
+                    return True
+                if axis == "x":
+                    vert_shared = (
+                        min(box.bottom, wall_sr.bottom, other_sr.bottom)
+                        - max(box.top, wall_sr.top, other_sr.top)
+                    )
+                    if vert_shared > 6.0:
+                        if wall_sr.center.x <= other_sr.center.x:
+                            h_gap = other_sr.left - wall_sr.right
+                        else:
+                            h_gap = wall_sr.left - other_sr.right
+                        between = min(wall_sr.left, other_sr.left) <= box_cx <= max(
+                            wall_sr.right, other_sr.right
+                        )
+                        if between and (h_gap < 12.0 or still_in_wall):
+                            return True
+                else:
+                    horiz_shared = (
+                        min(box.right, wall_sr.right, other_sr.right)
+                        - max(box.left, wall_sr.left, other_sr.left)
+                    )
+                    if horiz_shared > 6.0:
+                        if wall_sr.center.y <= other_sr.center.y:
+                            v_gap = other_sr.top - wall_sr.bottom
+                        else:
+                            v_gap = wall_sr.top - other_sr.bottom
+                        between = min(wall_sr.top, other_sr.top) <= box_cy <= max(
+                            wall_sr.bottom, other_sr.bottom
+                        )
+                        if between and (v_gap < 12.0 or still_in_wall):
+                            return True
+        return False
 
     def _move_and_slide(self, delta: float, solid_rects: list[tuple[RectF, Any]]) -> None:
         px, py = self.position.x, self.position.y
@@ -265,9 +349,16 @@ class PlayerExplorer:
 
         # Horizontal step
         px += vx * delta
+        h_walls: list[tuple[RectF, Any]] = []
         box = RectF(px - PLAYER_HALF_W, py - PLAYER_HEIGHT, PLAYER_HALF_W * 2.0, PLAYER_HEIGHT)
-        for sr, _owner in solid_rects:
+        for sr, owner in solid_rects:
             if box.intersects(sr):
+                if self._is_moving_trap_wall(owner):
+                    if vx == 0.0:
+                        fd = getattr(owner, "frame_delta", Vec2(0.0, 0.0))
+                        if abs(fd.y) > abs(fd.x) and abs(fd.y) > 0.01:
+                            continue
+                    h_walls.append((sr, owner))
                 if vx > 0.0:
                     px = sr.left - PLAYER_HALF_W
                 elif vx < 0.0:
@@ -280,13 +371,44 @@ class PlayerExplorer:
                 vx = 0.0
                 box = RectF(px - PLAYER_HALF_W, py - PLAYER_HEIGHT, PLAYER_HALF_W * 2.0, PLAYER_HEIGHT)
 
+        if self._check_wall_crush(box, "x", h_walls, solid_rects):
+            self.position = Vec2(px, py)
+            self.velocity = Vec2(0.0, 0.0)
+            self.die("wall")
+            return
+
         # Vertical step
         py += vy * delta
         self.on_floor = False
         self.ground_collider = None
+        v_walls: list[tuple[RectF, Any]] = []
         box = RectF(px - PLAYER_HALF_W, py - PLAYER_HEIGHT, PLAYER_HALF_W * 2.0, PLAYER_HEIGHT)
         for sr, owner in solid_rects:
             if box.intersects(sr):
+                moving_wall = self._is_moving_trap_wall(owner)
+                if moving_wall:
+                    v_walls.append((sr, owner))
+                    fd = getattr(owner, "frame_delta", Vec2(0.0, 0.0))
+                    if fd.y > 0.01 and (sr.bottom - box.top) < (box.bottom - sr.top):
+                        py = sr.bottom + PLAYER_HEIGHT
+                        if self.gravity_dir < 0:
+                            self.on_floor = True
+                            self.ground_collider = owner
+                        vy = 0.0
+                        box = RectF(
+                            px - PLAYER_HALF_W, py - PLAYER_HEIGHT, PLAYER_HALF_W * 2.0, PLAYER_HEIGHT
+                        )
+                        continue
+                    if fd.y < -0.01 and (box.bottom - sr.top) < (sr.bottom - box.top):
+                        py = sr.top
+                        if self.gravity_dir > 0:
+                            self.on_floor = True
+                            self.ground_collider = owner
+                        vy = 0.0
+                        box = RectF(
+                            px - PLAYER_HALF_W, py - PLAYER_HEIGHT, PLAYER_HALF_W * 2.0, PLAYER_HEIGHT
+                        )
+                        continue
                 if vy > 0.0 or (vy == 0.0 and self.gravity_dir > 0 and (box.bottom - sr.top) < 16.0):
                     py = sr.top
                     if self.gravity_dir > 0:
@@ -300,6 +422,12 @@ class PlayerExplorer:
                         self.ground_collider = owner
                     vy = 0.0
                 box = RectF(px - PLAYER_HALF_W, py - PLAYER_HEIGHT, PLAYER_HALF_W * 2.0, PLAYER_HEIGHT)
+
+        if self._check_wall_crush(box, "y", v_walls, solid_rects):
+            self.position = Vec2(px, py)
+            self.velocity = Vec2(0.0, 0.0)
+            self.die("wall")
+            return
 
         # Slight 1px floor contact probe so standing still keeps on_floor=True
         if not self.on_floor and vy * float(self.gravity_dir) >= -1e-4:
@@ -381,6 +509,7 @@ class PlayerExplorer:
         self._dash_cooldown_timer = 0.0
         self._last_dash_ratio = 1.0
         self._was_on_floor = False
+        self._facing = self.initial_facing
         self.anim = "idle"
         self.afterimages.clear()
         if self.game_state is not None:
@@ -395,22 +524,25 @@ class PlayerExplorer:
         gravity_dir: int,
         squash: Vec2,
     ) -> pygame.Surface:
+        flip_x = facing < 0
+        flip_y = gravity_dir < 0
         if anim == "run" and assets.walk_frames:
             raw = assets.walk_frames[frame % len(assets.walk_frames)]
-        elif anim == "jump":
-            raw = assets.get_image("sprites/explorer_jump.png")
+            rw, rh = raw.get_size()
+            sw = max(4, int(round(rw * SPRITE_SCALE * squash.x)))
+            sh = max(4, int(round(rh * SPRITE_SCALE * squash.y)))
+            return assets.get_walk_frame_scaled(frame, sw, sh, flip_x=flip_x, flip_y=flip_y)
+        if anim == "jump":
+            rel = "sprites/explorer_jump.png"
         elif anim == "bonk":
-            raw = assets.get_image("sprites/explorer_bonk.png")
+            rel = "sprites/explorer_bonk.png"
         else:
-            raw = assets.get_image("sprites/explorer.png")
-
+            rel = "sprites/explorer.png"
+        raw = assets.get_image(rel)
         rw, rh = raw.get_size()
         sw = max(4, int(round(rw * SPRITE_SCALE * squash.x)))
         sh = max(4, int(round(rh * SPRITE_SCALE * squash.y)))
-        surf = pygame.transform.smoothscale(raw, (sw, sh))
-        if facing < 0 or gravity_dir < 0:
-            surf = pygame.transform.flip(surf, facing < 0, gravity_dir < 0)
-        return surf
+        return assets.get_sprite_scaled_cached(rel, sw, sh, flip_x=flip_x, flip_y=flip_y)
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         for ghost in self.afterimages:

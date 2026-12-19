@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any
 
+from ..config import COLS, ROWS, TILE_SIZE
 from ..math_utils import Vec2, clampi
 
 if TYPE_CHECKING:
@@ -58,6 +59,7 @@ class BotPlayer:
         self._dash_cooldown = max(0.0, self._dash_cooldown - delta)
 
         p_pos = player.position
+        body_cy = p_pos.y - 23.0
         g_dir = player.gravity_dir
         on_floor = player.on_floor
 
@@ -70,7 +72,15 @@ class BotPlayer:
         if self.waypoints:
             while self.current_wp_idx < len(self.waypoints) - 1:
                 wp = self.waypoints[self.current_wp_idx]
-                if p_pos.distance_to(wp) < 42.0:
+                next_wp = self.waypoints[self.current_wp_idx + 1]
+                close = p_pos.distance_to(wp) < 48.0
+                seg_dx = next_wp.x - wp.x
+                passed_x = (
+                    abs(seg_dx) > 18.0
+                    and (p_pos.x - wp.x) * seg_dx > 0.0
+                    and abs((p_pos.y - wp.y) * float(g_dir)) < 56.0
+                )
+                if close or passed_x:
                     self.current_wp_idx += 1
                 else:
                     break
@@ -84,66 +94,87 @@ class BotPlayer:
 
         want_jump = False
         want_dash = False
+        jump_hold = 0.24
         self.status_text = "Advancing"
 
-        # 1. Jump if target waypoint is higher relative to gravity
+        # 1. Jump if target waypoint is higher relative to gravity (stairs / ledges)
         if on_floor and dy < -26.0 and self._jump_cooldown <= 0.0:
             want_jump = True
+            jump_hold = 0.28 if dy < -65.0 else 0.20
             self.status_text = "Climbing"
 
-        # 2. Lookahead for pits / open TrapFloors ahead
+        # 2. Lookahead for pits / telegraphing or open TrapFloors ahead
         if on_floor and abs(move_dir) > 0.1:
             look_x = p_pos.x + move_dir * 34.0
-            c_ahead = clampi(int(math.floor(look_x / 40.0)), 0, 31)
-            r_below = clampi(int(math.floor((p_pos.y + (30.0 if g_dir > 0 else -30.0)) / 40.0)), 0, 17)
+            c_ahead = clampi(int(math.floor(look_x / TILE_SIZE)), 0, COLS - 1)
+            r_below = clampi(
+                int(math.floor((p_pos.y + (4.0 if g_dir > 0 else -50.0)) / TILE_SIZE)),
+                0,
+                ROWS - 1,
+            )
             has_floor_ahead = (c_ahead, r_below) in solid_cells
+            trap_floor_open = False
             for fl in floors:
                 if fl.visible and fl.state != "SOLID":
-                    if (
-                        abs(look_x - fl.position.x) < float(fl.width_tiles) * 24.0 + 18.0
-                        and abs(p_pos.y - fl.position.y) < 75.0
-                    ):
+                    half_w = float(getattr(fl, "width_tiles", 2)) * 20.0 + 18.0
+                    if abs(look_x - fl.position.x) < half_w and abs(body_cy - fl.position.y) < 75.0:
                         has_floor_ahead = False
+                        trap_floor_open = True
                         break
-            if not has_floor_ahead and self._jump_cooldown <= 0.0:
+            descending_near = dy > 70.0 and abs(dx) < 180.0 and not trap_floor_open
+            if not has_floor_ahead and not descending_near and self._jump_cooldown <= 0.0:
                 want_jump = True
+                jump_hold = 0.26
                 self.status_text = "Clearing Pit"
 
-        # 3. Lookahead for wall ahead
+        # 3. Lookahead for wall ahead (probe body interior, never floor/ceiling row)
         if on_floor and abs(move_dir) > 0.1:
-            wall_c = clampi(int(math.floor((p_pos.x + move_dir * 26.0) / 40.0)), 0, 31)
-            wall_r = clampi(int(math.floor(p_pos.y / 40.0)), 0, 17)
-            if (wall_c, wall_r) in solid_cells and self._jump_cooldown <= 0.0:
+            wall_c = clampi(int(math.floor((p_pos.x + move_dir * 26.0) / TILE_SIZE)), 0, COLS - 1)
+            wall_r_low = clampi(int(math.floor((p_pos.y - 14.0) / TILE_SIZE)), 0, ROWS - 1)
+            wall_r_high = clampi(int(math.floor((p_pos.y - 34.0) / TILE_SIZE)), 0, ROWS - 1)
+            if (
+                (wall_c, wall_r_low) in solid_cells or (wall_c, wall_r_high) in solid_cells
+            ) and self._jump_cooldown <= 0.0:
                 want_jump = True
+                jump_hold = 0.26
                 self.status_text = "Vaulting Wall"
             for wl in walls:
-                if (
-                    wl.visible
-                    and abs(wl.position.x - (p_pos.x + move_dir * 42.0)) < 38.0
-                    and abs(wl.position.y - p_pos.y) < 58.0
-                ):
+                if not wl.visible:
+                    continue
+                wdx = (wl.position.x - p_pos.x) * move_dir
+                half_h = float(getattr(wl, "height_tiles", 2)) * 20.0 + 24.0
+                if 0.0 <= wdx < 68.0 and abs(wl.position.y - body_cy) < half_h:
                     if self._jump_cooldown <= 0.0:
                         want_jump = True
+                        jump_hold = 0.26
                         self.status_text = "Vaulting TrapWall"
                     break
 
         # 4. Reactive dodge for telegraphing/extended spikes
-        for sp in spikes:
-            if not sp.visible or sp.state == "RETRACTED":
-                continue
-            sdx = (sp.position.x - p_pos.x) * move_dir
-            sdy = abs(sp.position.y - p_pos.y)
-            if -10.0 < sdx < 95.0 and sdy < 58.0:
-                if on_floor and self._jump_cooldown <= 0.0:
-                    want_jump = True
-                    self.status_text = "Dodging Spike"
-                elif not on_floor and 5.0 < sdx < 70.0 and self._dash_cooldown <= 0.0:
-                    want_dash = True
-                    self.status_text = "Dash-Clear Spike"
-                break
+        if abs(move_dir) > 0.1:
+            for sp in spikes:
+                if not sp.visible or sp.state == "RETRACTED":
+                    continue
+                sdx = (sp.position.x - p_pos.x) * move_dir
+                sdy = abs(sp.position.y - body_cy)
+                if -10.0 < sdx < 95.0 and sdy < 58.0:
+                    if on_floor and self._jump_cooldown <= 0.0:
+                        want_jump = True
+                        jump_hold = 0.24
+                        self.status_text = "Dodging Spike"
+                    elif not on_floor and 5.0 < sdx < 75.0 and self._dash_cooldown <= 0.0:
+                        want_dash = True
+                        self.status_text = "Dash-Clear Spike"
+                    break
 
         # 5. Mid-air dash across wide gaps
-        if not on_floor and abs(dx) > 105.0 and self._dash_cooldown <= 0.0 and abs(player.velocity.y) < 150.0:
+        if (
+            not on_floor
+            and abs(move_dir) > 0.1
+            and abs(dx) > 105.0
+            and self._dash_cooldown <= 0.0
+            and abs(player.velocity.y) < 170.0
+        ):
             want_dash = True
             self.status_text = "Air Dash"
 
@@ -167,7 +198,7 @@ class BotPlayer:
         jump_released = False
         if want_jump:
             jump_pressed = True
-            self._jump_hold_timer = 0.24
+            self._jump_hold_timer = jump_hold
             self._jump_cooldown = 0.26
             self._was_holding_jump = True
         elif self._jump_hold_timer > 0.0:

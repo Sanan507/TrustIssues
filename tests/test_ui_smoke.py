@@ -1,8 +1,9 @@
-"""Headless Pygame UI smoke tests for Title, Story, Play+Debug+Pause, and Victory screens."""
+"""Headless Pygame UI smoke tests for Title, Story, Play+Debug+Pause, HUD, Settings, and Victory."""
 
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -10,11 +11,14 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame
 
 from trust_issues.app import TrustIssuesApp
+from trust_issues.assets import AssetManager
 from trust_issues.audio import SFX_FILES
 from trust_issues.config import VIEWPORT_H, VIEWPORT_W
+from trust_issues.game_state import GameState
 from trust_issues.math_utils import Vec2
 from trust_issues.storage import LocalStorage
-from trust_issues.ui import PortalZoomTransition
+from trust_issues.ui import AIDebugOverlay, GameHUD, PortalZoomTransition
+from trust_issues.ui.screens import SettingsModal
 
 
 def test_ui_screens_render_cleanly_headless() -> None:
@@ -90,4 +94,225 @@ def test_portal_zoom_transition_and_audio_keys() -> None:
         zoom.render(canvas)
     assert done is True
     assert zoom.active is False
+
+
+def test_ai_debug_overlay_full_and_fallback_telemetry() -> None:
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    gs.set_ai_debug_enabled(True)
+    gs.set_bot_player_enabled(True)
+
+    toggled = False
+    replanned = False
+
+    def _toggle() -> None:
+        nonlocal toggled
+        toggled = True
+
+    def _replan() -> None:
+        nonlocal replanned
+        replanned = True
+
+    overlay = AIDebugOverlay(gs, on_bot_toggle=_toggle, on_replan=_replan)
+
+    full_director = SimpleNamespace(
+        get_debug_telemetry=lambda: {
+            "strategy": "PinchSync",
+            "path_verified": True,
+            "wall_gen": 7,
+            "wall_fit": 0.84,
+            "spike_arm": "Preempt",
+            "spike_sample": 0.72,
+            "platform_mode": "INTERCEPT",
+            "stair_config": "High-Shift",
+            "stair_score": 0.68,
+            "approved": 42,
+            "vetoed": 6,
+            "verify_ms": 1.4,
+            "bot_status": "Clearing gap",
+            "spike_arms": [
+                {"name": "Preempt", "alpha": 5.2, "beta": 2.2, "pulls": 6, "hits": 4, "active": True},
+                {"name": "Ambush", "alpha": 2.2, "beta": 3.2, "pulls": 4, "hits": 1, "active": False},
+                {"name": "LateBait", "alpha": 1.2, "beta": 2.2, "pulls": 1, "hits": 0, "active": False},
+                {"name": "ApexCatch", "alpha": 3.2, "beta": 2.2, "pulls": 3, "hits": 2, "active": False},
+            ],
+            "wall_fitness_history": [0.42, 0.50, 0.48, 0.63, 0.71, 0.69, 0.84, 0.79],
+            "wall_genome": {
+                "range_mult": 1.14,
+                "telegraph_scale": 0.91,
+                "combo_weight": 1.32,
+                "lead_time": 0.21,
+            },
+            "fuzzy": {
+                "mode": "INTERCEPT",
+                "mu_land": 0.78,
+                "mu_air": 0.64,
+                "mu_near": 0.88,
+                "disrupt": 0.72,
+            },
+            "stair_visits": [12, 6, 21, 4, 7],
+            "kalman": {
+                "vx": 185.0,
+                "vy": -240.0,
+                "has_landing": True,
+                "ttl": 0.44,
+                "gain_pos": 0.41,
+                "innovation_px": 9.5,
+            },
+        }
+    )
+
+    overlay.update((-1, -1))
+    overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.top >= 52  # clears top HUD bar
+    assert overlay.panel_rect.right <= VIEWPORT_W
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
+    assert overlay.bot_btn.rect.bottom <= overlay.panel_rect.bottom
+    assert overlay.replan_btn.rect.bottom <= overlay.panel_rect.bottom
+
+    # Hover over sparkline and a stair bar to exercise interactive crosshairs/tooltips
+    overlay.update(overlay._spark_rect.center)
+    overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+    if overlay._stair_bar_rects:
+        overlay.update(overlay._stair_bar_rects[2].center)
+        overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+
+    # Button clicks work
+    down = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=overlay.bot_btn.rect.center)
+    up = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=overlay.bot_btn.rect.center)
+    assert overlay.handle_event(down, overlay.bot_btn.rect.center) is True
+    assert overlay.handle_event(up, overlay.bot_btn.rect.center) is True
+    assert toggled is True
+
+    rdown = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=overlay.replan_btn.rect.center)
+    rup = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=overlay.replan_btn.rect.center)
+    assert overlay.handle_event(rdown, overlay.replan_btn.rect.center) is True
+    assert overlay.handle_event(rup, overlay.replan_btn.rect.center) is True
+    assert replanned is True
+
+    # Minimal fallback telemetry dict renders cleanly with defaults
+    gs.set_bot_player_enabled(False)
+    minimal_director = SimpleNamespace(get_debug_telemetry=lambda: {"path_verified": False})
+    overlay.update((-1, -1))
+    overlay.render_card(canvas, minimal_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
+
+    # High (>1.0) GA wall fitness is NOT clamped to 1.0, and strategy badge trims on word boundary
+    assert overlay._short_strategy_label("PIT-BAIT AMBUSH") == "PIT-BAIT"
+    norm_hi = overlay._normalize_fitness_history({"wall_fitness_history": [0.50, 0.92, 1.48]})
+    assert norm_hi[-1] == 1.48
+    hi_director = SimpleNamespace(
+        get_debug_telemetry=lambda: {
+            "strategy": "PIT-BAIT AMBUSH",
+            "wall_gen": 4,
+            "wall_fit": 1.48,
+            "wall_fitness_history": [0.50, 0.92, 1.48],
+            "fuzzy": {"mode": "DISRUPT", "mu_land": 0.6, "mu_air": 0.5, "mu_near": 0.8, "disrupt": 0.38},
+        }
+    )
+    overlay.render_card(canvas, hi_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
+
+
+def test_hud_ai_toggle_intro_bottom_and_stage1_control_strip() -> None:
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    gs.current_level = 1
+    gs.stage_intro_pending = True
+
+    ai_toggles = 0
+
+    def _toggle_ai() -> None:
+        nonlocal ai_toggles
+        ai_toggles += 1
+        gs.set_ai_debug_enabled(not gs.ai_debug_enabled)
+
+    hud = GameHUD(gs, on_pause=lambda: None, on_toggle_ai_debug=_toggle_ai)
+    assert hud.is_intro_active is True
+    assert hud.ai_toggle_btn.rect.right < hud.pause_btn.rect.left
+
+    # Render intro card -> must sit bottom-center, never overlapping top half
+    hud.render(canvas, assets)
+    assert hud.intro_rect.y == VIEWPORT_H - 134
+    assert hud.intro_rect.bottom <= VIEWPORT_H
+
+    # Clicking AI pill invokes callback and toggles highlight state
+    apos = hud.ai_toggle_btn.rect.center
+    assert hud.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=apos), apos) is True
+    assert hud.handle_event(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=apos), apos) is True
+    assert ai_toggles == 1
+    assert gs.ai_debug_enabled is True
+    hud.render(canvas, assets)
+
+    # AI pill dynamically follows rebound ai_debug key (e.g. F12) without overlapping Pause
+    gs.key_bindings["ai_debug"] = pygame.K_F12
+    hud.render(canvas, assets)
+    assert hud.ai_toggle_btn.text == "AI (F12)"
+    assert hud.ai_toggle_btn.rect.right < hud.pause_btn.rect.left
+
+    # First dismiss hides intro card and reveals Stage 1 control strip
+    hud.update(1.0 / 60.0, (-1, -1), dismiss_pressed=True)
+    assert hud.is_intro_active is False
+    assert hud._controls_strip_alpha == 1.0
+    hud.render(canvas, assets)
+
+    # After brief grace period, moving/jumping fades out Stage 1 control strip
+    for _ in range(20):
+        hud.update(1.0 / 60.0, (-1, -1), dismiss_pressed=False)
+    hud.update(1.0 / 60.0, (-1, -1), dismiss_pressed=True)
+    for _ in range(60):
+        hud.update(1.0 / 60.0, (-1, -1), dismiss_pressed=False)
+        hud.render(canvas, assets)
+    assert hud._controls_strip_alpha == 0.0
+
+    # Stage 2 does not display Stage 1 control strip
+    gs.current_level = 2
+    hud.update(1.0 / 60.0, (-1, -1), dismiss_pressed=False)
+    hud.render(canvas, assets)
+    hud.cleanup()
+
+
+def test_settings_modal_reset_ai_memory_separate_from_progress() -> None:
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    dummy_audio = SimpleNamespace(play_sfx=lambda _name: None)
+
+    ai_resets = 0
+    progress_resets = 0
+
+    def _fake_reset_ai() -> None:
+        nonlocal ai_resets
+        ai_resets += 1
+
+    def _fake_reset_progress() -> None:
+        nonlocal progress_resets
+        progress_resets += 1
+
+    gs.reset_ai_memory = _fake_reset_ai  # type: ignore[attr-defined]
+    gs.reset_all_progress = _fake_reset_progress  # type: ignore[method-assign]
+
+    for allow_reset in (True, False):
+        modal = SettingsModal(gs, dummy_audio, allow_reset=allow_reset)
+        modal.open()
+        assert modal.is_open is True
+        modal.render(canvas, assets)
+        assert modal.reset_ai_btn.rect.bottom < modal.set_rect.bottom
+        if allow_reset:
+            assert modal.reset_ai_btn.rect.bottom < modal.reset_btn.rect.top
+
+        pos = modal.reset_ai_btn.rect.center
+        assert modal.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos), pos) is True
+        assert modal.handle_event(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=pos), pos) is True
+        assert modal._ai_reset_status != ""
+        modal.render(canvas, assets)
+
+    assert ai_resets == 2
+    assert progress_resets == 0
+
 

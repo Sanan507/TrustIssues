@@ -7,6 +7,7 @@ from typing import Any, Callable
 
 import pygame
 
+from .ai.adaptive_ai_brain import sanitize_ai_memory
 from .config import GEARS_PER_LEVEL, LEVEL_DATA, LEVEL_GEAR_THRESHOLDS, LEVEL_TITLES, NUM_LEVELS
 from .math_utils import clampi, snappedf
 from .storage import LocalStorage
@@ -14,6 +15,7 @@ from .storage import LocalStorage
 RECORDS_KEY = "trust_issues_records"
 RUN_KEY = "trust_issues_run"
 SETTINGS_KEY = "trust_issues_settings"
+AI_MEMORY_KEY = "trust_issues_ai_memory"
 
 DEFAULT_KEY_BINDINGS: dict[str, int] = {
     "move_left": pygame.K_a,
@@ -91,6 +93,7 @@ class GameState:
         self.last_plan_signatures: dict[int, str] = {}
 
         self.stage_intro_pending: bool = False
+        self.stage_intro_active: bool = False
         self.story_return_to_title: bool = False
         self.level_gears_temp: list[str] = []
 
@@ -250,6 +253,8 @@ class GameState:
                 self.saved_deaths = max(0, int(_finite_float(rd.get("deaths"), 0.0)))
                 self.saved_time = max(0.0, _finite_float(rd.get("elapsedTime"), 0.0))
 
+        self.ai_memory = sanitize_ai_memory(self.storage.get_value(AI_MEMORY_KEY, None))
+
     def save_records(self) -> None:
         self.storage.set_value(
             RECORDS_KEY,
@@ -281,8 +286,16 @@ class GameState:
             },
         )
 
+    def save_ai_memory(self) -> None:
+        self.ai_memory = sanitize_ai_memory(self.ai_memory)
+        self.storage.set_value(AI_MEMORY_KEY, self.ai_memory)
+
+    def reset_ai_memory(self) -> None:
+        self.ai_memory = {}
+        self.storage.delete_key(AI_MEMORY_KEY)
+
     def tick_timer(self, dt: float, paused: bool) -> None:
-        if self.is_running_timer and not paused and not self.is_transitioning:
+        if self.is_running_timer and not paused and not self.is_transitioning and not self.stage_intro_active:
             self.elapsed_time += dt
             self.level_elapsed_time += dt
             self._auto_save_accum += dt
@@ -388,6 +401,7 @@ class GameState:
         self._init_default_level_stats()
         self.storage.delete_key(RECORDS_KEY)
         self.storage.delete_key(RUN_KEY)
+        self.reset_ai_memory()
 
     def save_run_checkpoint(self) -> None:
         if not self.is_running_timer:

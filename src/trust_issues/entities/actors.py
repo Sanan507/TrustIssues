@@ -61,12 +61,17 @@ class AgentSpeechBubble:
     FADE_IN_TIME = 0.08
     FADE_OUT_TIME = 0.28
 
+    DEFAULT_BG_COLOR: tuple[int, int, int] = (22, 27, 40)
+    DEFAULT_TEXT_COLOR: tuple[int, int, int] = (245, 246, 250)
+    OUTER_STROKE_COLOR: tuple[int, int, int] = (10, 12, 18)
+
     def __init__(self) -> None:
         self.visible: bool = False
         self.text: str = ""
         self._bubble_size: Vec2 = Vec2(92.0, 32.0)
         self._border_color: tuple[int, int, int] = (242, 92, 79)
-        self._bg_color: tuple[int, int, int] = (252, 247, 235)
+        self._bg_color: tuple[int, int, int] = self.DEFAULT_BG_COLOR
+        self._text_color: tuple[int, int, int] = self.DEFAULT_TEXT_COLOR
         self._tail_tip_x: float = 0.0
         self._point_up: bool = False
         self._age: float = 0.0
@@ -82,7 +87,7 @@ class AgentSpeechBubble:
         accent_color: tuple[int, int, int],
         duration: float = 1.75,
         is_laugh: bool = False,
-        bg_tint: tuple[int, int, int] = (252, 247, 235),
+        bg_tint: tuple[int, int, int] = (22, 27, 40),
         font: pygame.font.Font | None = None,
     ) -> None:
         if not text:
@@ -155,6 +160,33 @@ class AgentSpeechBubble:
         self._global_pos = Vec2(clamped_x, desired_tip_y)
         self._tail_tip_x = clamp(parent_pos.x - clamped_x, -half_w + 15.0, half_w - 15.0)
 
+    def get_screen_rect(self) -> RectF:
+        w = self._bubble_size.x * max(0.5, self._scale)
+        h = self._bubble_size.y * max(0.5, self._scale)
+        tail_h = self.TAIL_HEIGHT * max(0.5, self._scale)
+        left = self._global_pos.x - w * 0.5
+        if self._point_up:
+            top = self._global_pos.y + tail_h
+        else:
+            top = self._global_pos.y - tail_h - h
+        return RectF(left, top, w, h)
+
+    def set_screen_rect_pos(self, left: float, top: float, parent_pos: Vec2) -> None:
+        w = self._bubble_size.x * max(0.5, self._scale)
+        h = self._bubble_size.y * max(0.5, self._scale)
+        tail_h = self.TAIL_HEIGHT * max(0.5, self._scale)
+        half_w = w * 0.5
+        cx = clamp(left + half_w, half_w + self.SAFE_MARGIN_X, VIEWPORT_W - half_w - self.SAFE_MARGIN_X)
+        center_top_zone = abs(cx - 640.0) < (290.0 + half_w)
+        safe_top_y = 132.0 if center_top_zone else self.SAFE_TOP
+        clamped_top = clamp(top, safe_top_y, self.SAFE_BOTTOM - h - tail_h)
+        if self._point_up:
+            tip_y = clamped_top - tail_h
+        else:
+            tip_y = clamped_top + h + tail_h
+        self._global_pos = Vec2(cx, tip_y)
+        self._tail_tip_x = clamp(parent_pos.x - cx, -half_w + 15.0, half_w - 15.0)
+
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible or self._alpha <= 0.01:
             return
@@ -179,12 +211,16 @@ class AgentSpeechBubble:
 
         # Shadow
         shadow_box = box.move(0, 3)
-        pygame.draw.rect(tmp, (20, 23, 36, int(0.20 * alpha_i)), shadow_box, border_radius=self.CORNER_RADIUS)
+        pygame.draw.rect(tmp, (8, 10, 16, int(0.42 * alpha_i)), shadow_box, border_radius=self.CORNER_RADIUS)
 
-        # Fill & border
+        # Dark obsidian slate fill, dark outer stroke & vivid agent-colored border
         pygame.draw.rect(tmp, (*self._bg_color, alpha_i), box, border_radius=self.CORNER_RADIUS)
         pygame.draw.rect(
-            tmp, (20, 25, 36, alpha_i), box.inflate(2, 2), width=3, border_radius=self.CORNER_RADIUS
+            tmp,
+            (*self.OUTER_STROKE_COLOR, alpha_i),
+            box.inflate(4, 4),
+            width=3,
+            border_radius=self.CORNER_RADIUS + 1,
         )
         pygame.draw.rect(tmp, (*self._border_color, alpha_i), box, width=2, border_radius=self.CORNER_RADIUS)
 
@@ -194,6 +230,14 @@ class AgentSpeechBubble:
         base_y = box.top + 1 if self._point_up else box.bottom - 1
         pts = [(int(base_x - 6), base_y), (int(base_x + 6), base_y), (tx, tip_y)]
         pygame.draw.polygon(tmp, (*self._bg_color, alpha_i), pts)
+        stroke_tip_y = tip_y + (-1 if self._point_up else 1)
+        pygame.draw.lines(
+            tmp,
+            (*self.OUTER_STROKE_COLOR, alpha_i),
+            False,
+            [(int(base_x - 7), base_y), (tx, stroke_tip_y), (int(base_x + 7), base_y)],
+            3,
+        )
         pygame.draw.lines(
             tmp,
             (*self._border_color, alpha_i),
@@ -203,16 +247,14 @@ class AgentSpeechBubble:
         )
 
         font = assets.get_font("display", self.FONT_SIZE)
-        txt_surf = font.render(self.text, True, (36, 38, 51))
+        txt_surf = font.render(self.text, True, self._text_color)
         if alpha_i < 250:
             txt_surf.set_alpha(alpha_i)
         txt_rect = txt_surf.get_rect(center=box.center)
         tmp.blit(txt_surf, txt_rect)
 
-        draw_y = self._global_pos.y - tip_y + (surf_h // 2 - tip_y) * 0
         blit_y = int(round(self._global_pos.y - tip_y))
         blit_x = int(round(self._global_pos.x - cx))
-        _ = draw_y
         surface.blit(tmp, (blit_x, blit_y))
 
 
@@ -310,9 +352,9 @@ class TrapAgent:
             self._taunt_cooldown = 1.15
 
         accent = custom_accent if custom_accent is not None else self.get_accent_color()
-        bg_tint = (252, 247, 235)
+        bg_tint = AgentSpeechBubble.DEFAULT_BG_COLOR
         if custom_accent is not None and custom_accent[2] > 204 and custom_accent[0] > 128:
-            bg_tint = (247, 235, 255)
+            bg_tint = (38, 22, 54)
 
         font = self.assets.get_font("display", AgentSpeechBubble.FONT_SIZE) if self.assets else None
         self.speech_bubble.show_bubble(text, accent, duration, is_laugh, bg_tint, font)

@@ -14,6 +14,37 @@ from typing import Any
 from ..math_utils import Vec2, clamp, clampi, signf
 from .player_predictor import PlayerPredictor
 
+WALL_FITNESS_HISTORY_CAP = 16
+
+
+def _safe_float(val: Any, fallback: float, lo: float, hi: float) -> float:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        f = float(val)
+        if math.isfinite(f):
+            return clamp(f, lo, hi)
+    return fallback
+
+
+def _safe_int(val: Any, fallback: int, lo: int, hi: int) -> int:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return clampi(val, lo, hi)
+    if isinstance(val, float) and math.isfinite(val):
+        return clampi(int(val), lo, hi)
+    return fallback
+
+
+def _default_wall_pop(rng: random.Random | Any) -> list[dict[str, float]]:
+    return [
+        {
+            "range_mult": rng.uniform(0.82, 1.22),
+            "telegraph_scale": rng.uniform(0.86, 1.12),
+            "combo_weight": rng.uniform(0.4, 1.6),
+            "lead_time": rng.uniform(0.08, 0.28),
+            "fitness": 0.5,
+        }
+        for _ in range(6)
+    ]
+
 
 class AdaptiveAIBrain:
     """Stateless AI algorithm suite operating on per-level memory dictionaries."""
@@ -112,16 +143,7 @@ class AdaptiveAIBrain:
         key = str(level_num)
         if key not in mem:
             arms = [{"alpha": 1.2, "beta": 1.2, "pulls": 0, "hits": 0} for _ in cls.SPIKE_ARMS]
-            pop = [
-                {
-                    "range_mult": r.uniform(0.82, 1.22),
-                    "telegraph_scale": r.uniform(0.86, 1.12),
-                    "combo_weight": r.uniform(0.4, 1.6),
-                    "lead_time": r.uniform(0.08, 0.28),
-                    "fitness": 0.5,
-                }
-                for _ in range(6)
-            ]
+            pop = _default_wall_pop(r)
             mem[key] = {
                 "spike_arms": arms,
                 "active_spike_arm": 1,
@@ -130,8 +152,11 @@ class AdaptiveAIBrain:
                 "wall_pop": pop,
                 "active_wall_idx": 0,
                 "wall_best_fitness": 0.5,
+                "wall_fitness_history": [0.5],
                 "total_attempts": 0,
             }
+        elif "wall_fitness_history" not in mem[key] or not isinstance(mem[key]["wall_fitness_history"], list):
+            mem[key]["wall_fitness_history"] = [float(mem[key].get("wall_best_fitness", 0.5))]
         return mem[key]
 
     # ------------------------------------------------------------------
@@ -225,10 +250,16 @@ class AdaptiveAIBrain:
         pop: list[dict[str, Any]] = level_mem["wall_pop"]
         idx = clampi(int(level_mem.get("active_wall_idx", 0)), 0, len(pop) - 1)
         pop[idx]["fitness"] = clamp(float(pop[idx]["fitness"]) * 0.65 + fitness_delta, 0.05, 5.0)
+        updated_fit = float(pop[idx]["fitness"])
         level_mem["wall_best_fitness"] = max(
             float(level_mem.get("wall_best_fitness", 0.5)),
-            float(pop[idx]["fitness"]),
+            updated_fit,
         )
+        history = level_mem.get("wall_fitness_history")
+        if not isinstance(history, list):
+            history = []
+        history.append(updated_fit)
+        level_mem["wall_fitness_history"] = history[-WALL_FITNESS_HISTORY_CAP:]
         next_idx = idx + 1
         if next_idx >= len(pop):
             cls._evolve_wall_population(level_mem, r)
@@ -298,11 +329,24 @@ class AdaptiveAIBrain:
         on_top = abs(player_pos.x - plat_pos.x) < 52.0 and 8.0 < (plat_pos.y - player_pos.y) < 58.0
         mu_player_near = clamp(1.0 - dist_now / 260.0, 0.0, 1.0)
 
-        if on_top:
-            return {"mode": "CARRY", "target_offset": Vec2(0.0, 0.0), "disrupt_strength": 0.0}
-
         disrupt_rule = min(mu_land_close, mu_airborne)
         bait_rule = min(mu_player_near, 1.0 - mu_airborne) * 0.55
+
+        telemetry = {
+            "mu_land_close": mu_land_close,
+            "mu_airborne": mu_airborne,
+            "mu_player_near": mu_player_near,
+            "disrupt_rule": disrupt_rule,
+            "bait_rule": bait_rule,
+        }
+
+        if on_top:
+            return {
+                "mode": "CARRY",
+                "target_offset": Vec2(0.0, 0.0),
+                "disrupt_strength": 0.0,
+                **telemetry,
+            }
 
         if disrupt_rule > 0.32:
             dodge_dir = -1.0 if dx_land >= 0.0 else 1.0
@@ -316,6 +360,7 @@ class AdaptiveAIBrain:
                 "mode": "DISRUPT-SLIDE",
                 "target_offset": Vec2(shift_x, shift_y),
                 "disrupt_strength": disrupt_rule,
+                **telemetry,
             }
         if bait_rule > 0.28:
             lure_dir = signf(player_pos.x - plat_home.x)
@@ -324,9 +369,15 @@ class AdaptiveAIBrain:
                 "mode": "LURE-DRIFT",
                 "target_offset": Vec2(shift_x, 0.0),
                 "disrupt_strength": bait_rule,
+                **telemetry,
             }
 
-        return {"mode": "PATROL", "target_offset": Vec2(0.0, 0.0), "disrupt_strength": 0.0}
+        return {
+            "mode": "PATROL",
+            "target_offset": Vec2(0.0, 0.0),
+            "disrupt_strength": 0.0,
+            **telemetry,
+        }
 
     # ------------------------------------------------------------------
     # 4. STAIR MANIPULATORS — MONTE CARLO TREE SEARCH (UCB1)
@@ -370,20 +421,26 @@ class AdaptiveAIBrain:
             rewards[chosen] += score
             total_visits += 1
 
+        action_means: list[float] = []
         best_id = 0
         best_val = -1e9
         for a in range(n_actions):
             if visits[a] > 0:
                 mean_r = rewards[a] / float(visits[a])
+                action_means.append(mean_r)
                 if mean_r > best_val:
                     best_val = mean_r
                     best_id = a
+            else:
+                action_means.append(0.0)
 
         return {
             "config_id": best_id,
             "config": cls.STAIR_CONFIGS[best_id],
             "score": best_val,
             "rollouts": iterations,
+            "action_visits": list(visits),
+            "action_means": action_means,
         }
 
     @staticmethod
@@ -409,3 +466,88 @@ class AdaptiveAIBrain:
         if signf(pred_vel.x) == signf(stair_pos.x - pred_pos.x) and abs(pred_vel.x) > 40.0:
             score += 0.15
         return clamp(score, 0.0, 1.4)
+
+    @staticmethod
+    def sanitize_ai_memory(raw: Any) -> dict[str, dict[str, Any]]:
+        return sanitize_ai_memory(raw)
+
+
+def sanitize_ai_memory(raw: Any) -> dict[str, dict[str, Any]]:
+    """Validate and normalize persisted adaptive AI memory into JSON-safe primitives."""
+    if not isinstance(raw, dict):
+        return {}
+
+    cleaned: dict[str, dict[str, Any]] = {}
+    num_arms = len(AdaptiveAIBrain.SPIKE_ARMS)
+    rng = random.Random(0)
+
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not key.isdigit():
+            continue
+        lvl_num = int(key)
+        if lvl_num < 1 or lvl_num > 99 or not isinstance(entry, dict):
+            continue
+
+        # Spike Thompson Sampling arms
+        raw_arms = entry.get("spike_arms")
+        arms: list[dict[str, Any]] = []
+        if isinstance(raw_arms, list) and len(raw_arms) == num_arms:
+            for a in raw_arms:
+                if not isinstance(a, dict):
+                    arms = []
+                    break
+                arms.append(
+                    {
+                        "alpha": _safe_float(a.get("alpha"), 1.2, 0.2, 30.0),
+                        "beta": _safe_float(a.get("beta"), 1.2, 0.2, 30.0),
+                        "pulls": _safe_int(a.get("pulls"), 0, 0, 1_000_000),
+                        "hits": _safe_int(a.get("hits"), 0, 0, 1_000_000),
+                    }
+                )
+        if len(arms) != num_arms:
+            arms = [{"alpha": 1.2, "beta": 1.2, "pulls": 0, "hits": 0} for _ in range(num_arms)]
+
+        # Wall GA population
+        raw_pop = entry.get("wall_pop")
+        pop: list[dict[str, float]] = []
+        if isinstance(raw_pop, list):
+            for g in raw_pop[:12]:
+                if not isinstance(g, dict):
+                    continue
+                pop.append(
+                    {
+                        "range_mult": _safe_float(g.get("range_mult"), 1.0, 0.78, 1.28),
+                        "telegraph_scale": _safe_float(g.get("telegraph_scale"), 1.0, 0.84, 1.15),
+                        "combo_weight": _safe_float(g.get("combo_weight"), 1.0, 0.3, 1.8),
+                        "lead_time": _safe_float(g.get("lead_time"), 0.16, 0.06, 0.30),
+                        "fitness": _safe_float(g.get("fitness"), 0.5, 0.05, 5.0),
+                    }
+                )
+        if len(pop) < 2:
+            pop = _default_wall_pop(rng)
+
+        wall_best_fitness = _safe_float(entry.get("wall_best_fitness"), 0.5, 0.05, 5.0)
+        raw_hist = entry.get("wall_fitness_history")
+        history: list[float] = []
+        if isinstance(raw_hist, list):
+            for val in raw_hist:
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                    history.append(clamp(float(val), 0.05, 5.0))
+        if not history:
+            history = [wall_best_fitness]
+        else:
+            history = history[-WALL_FITNESS_HISTORY_CAP:]
+
+        cleaned[str(lvl_num)] = {
+            "spike_arms": arms,
+            "active_spike_arm": _safe_int(entry.get("active_spike_arm"), 1, 0, num_arms - 1),
+            "last_spike_sample": _safe_float(entry.get("last_spike_sample"), 0.5, 0.0, 1.0),
+            "wall_gen": _safe_int(entry.get("wall_gen"), 1, 1, 1_000_000),
+            "wall_pop": pop,
+            "active_wall_idx": _safe_int(entry.get("active_wall_idx"), 0, 0, len(pop) - 1),
+            "wall_best_fitness": wall_best_fitness,
+            "wall_fitness_history": history,
+            "total_attempts": _safe_int(entry.get("total_attempts"), 0, 0, 1_000_000),
+        }
+
+    return cleaned

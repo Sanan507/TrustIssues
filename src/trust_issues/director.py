@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import random
 from typing import TYPE_CHECKING, Any, Callable
@@ -25,6 +26,17 @@ from .entities import (
 )
 from .level_loader import load_level_data
 from .math_utils import RectF, Vec2, clamp, clampi, lerpf
+from .stage_themes import (
+    StageTheme,
+    apply_stage_theme_to_bg,
+    get_stage_theme,
+    render_antigravity_cues,
+)
+
+try:
+    from .particles import ParticleSystem
+except ImportError:
+    ParticleSystem = None  # type: ignore[assignment,misc]
 
 if TYPE_CHECKING:
     from .assets import AssetManager
@@ -48,6 +60,13 @@ class TrapDirector:
         self.audio = audio
         self.assets = assets
         self.rng = rng or random.Random()
+        self.theme: StageTheme = get_stage_theme(level_number)
+        self.hitstop_timer: float = 0.0
+        self.particles = ParticleSystem() if ParticleSystem is not None else None
+        self._fx_time: float = 0.0
+        self._sim_time: float = 0.0
+        self._astar_checks_this_frame: int = 0
+        self._astar_cache: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 
         data = load_level_data(level_number)
         self.gravity_on_laugh: bool = bool(data.get("gravity_on_laugh", False))
@@ -63,12 +82,19 @@ class TrapDirector:
         self._live_solid_cells: set[tuple[int, int]] = set(self._base_solid_cells)
 
         spawn_raw = data.get("player_spawn", [100.0, 600.0])
-        self.player = PlayerExplorer(
-            Vec2(float(spawn_raw[0]), float(spawn_raw[1])),
-            game_state=self.game_state,
-            audio=self.audio,
-        )
+        spawn_pos = Vec2(float(spawn_raw[0]), float(spawn_raw[1]))
+        initial_facing = -1 if spawn_pos.x > 960.0 else 1
+        player_kwargs: dict[str, Any] = {
+            "game_state": self.game_state,
+            "audio": self.audio,
+        }
+        if "initial_facing" in inspect.signature(PlayerExplorer.__init__).parameters:
+            player_kwargs["initial_facing"] = initial_facing
+        self.player = PlayerExplorer(spawn_pos, **player_kwargs)
+        self.player.initial_facing = initial_facing
+        self.player._facing = initial_facing
         self.player.on_died.append(self._on_player_died)
+        self._attach_player_particle_callbacks()
 
         self.exit_portals: list[ExitPortal] = []
         self._goal_positions: list[Vec2] = []
@@ -229,6 +255,15 @@ class TrapDirector:
         self._coord_vetoed: int = 0
         self._last_verify_ms: float = 0.0
         self._path_verified: bool = True
+        self._last_fuzzy_decision: dict[str, Any] = {
+            "mode": "PATROL",
+            "mu_land_close": 0.0,
+            "mu_airborne": 0.0,
+            "mu_player_near": 0.0,
+            "disrupt_rule": 0.0,
+            "disrupt_strength": 0.0,
+        }
+        self._last_stair_visits: list[int] = [0] * len(AdaptiveAIBrain.STAIR_CONFIGS)
         self._attempt_spike_pressures: int = 0
         self._attempt_wall_pressures: int = 0
         self._spike_pressured_ids: set[int] = set()
@@ -401,12 +436,112 @@ class TrapDirector:
     def _schedule(self, delay: float, fn: Callable[[], None]) -> None:
         self._pending_timers.append([delay, fn])
 
+    def _attach_player_particle_callbacks(self) -> None:
+        on_jump = getattr(self.player, "on_jump", None)
+        if isinstance(on_jump, list):
+            on_jump.append(self._on_player_jump_fx)
+        on_land = getattr(self.player, "on_land", None)
+        if isinstance(on_land, list):
+            on_land.append(self._on_player_land_fx)
+        on_dash = getattr(self.player, "on_dash", None)
+        if isinstance(on_dash, list):
+            on_dash.append(self._on_player_dash_fx)
+
+    def _on_player_jump_fx(self, pos: Vec2, g_dir: int) -> None:
+        if self.particles is not None:
+            self.particles.emit_dust(pos, gravity_dir=g_dir, count=6)
+
+    def _on_player_land_fx(self, pos: Vec2, g_dir: int, impact_speed: float) -> None:
+        if self.particles is not None:
+            count = 8 if abs(impact_speed) > 360.0 else 5
+            self.particles.emit_dust(pos, gravity_dir=g_dir, count=count)
+
+    def _on_player_dash_fx(self, pos: Vec2, direction: int) -> None:
+        if self.particles is not None:
+            self.particles.emit_dash(pos, direction, count=8)
+
+    def _make_astar_cache_key(
+        self,
+        holes: list[dict[str, Any]],
+        walls: list[dict[str, Any]],
+        spikes: list[dict[str, Any]],
+        origin: Vec2,
+        extra_rects: list[RectF],
+    ) -> tuple[Any, ...]:
+        holes_sig = tuple(sorted((int(h["col"]), int(h["row"]), int(h["width"])) for h in holes))
+        walls_sig = tuple(
+            sorted(
+                (
+                    round(float(w["rect_idle"].x)),
+                    round(float(w["rect_idle"].y)),
+                    round(float(w["rect_shifted"].x)),
+                    round(float(w["rect_shifted"].y)),
+                )
+                for w in walls
+            )
+        )
+        spikes_sig = tuple(
+            sorted(
+                (
+                    round(float(s["rect"].x)),
+                    round(float(s["rect"].y)),
+                    round(float(s["rect"].w)),
+                    round(float(s["rect"].h)),
+                )
+                for s in spikes
+            )
+        )
+        extra_sig = tuple(
+            sorted(
+                (round(r.x / 8.0), round(r.y / 8.0), round(r.w / 8.0), round(r.h / 8.0))
+                for r in extra_rects
+            )
+        )
+        origin_cell = (int(math.floor(origin.x / TILE_SIZE)), int(math.floor(origin.y / TILE_SIZE)))
+        return (holes_sig, walls_sig, spikes_sig, origin_cell, extra_sig)
+
+    def _cached_find_solvable_path(
+        self,
+        holes: list[dict[str, Any]],
+        walls: list[dict[str, Any]],
+        spikes: list[dict[str, Any]],
+        origin: Vec2,
+        extra_rects: list[RectF],
+        ttl: float = 1.25,
+    ) -> dict[str, Any] | None:
+        key = self._make_astar_cache_key(holes, walls, spikes, origin, extra_rects)
+        cached = self._astar_cache.get(key)
+        if cached is not None and (self._sim_time - cached[0]) <= ttl:
+            return cached[1]
+        if self._astar_checks_this_frame >= 1:
+            return None
+        self._astar_checks_this_frame += 1
+        result = LevelSolvabilityChecker.find_solvable_path(
+            self._base_solid_cells,
+            holes,
+            walls,
+            spikes,
+            origin,
+            self._goal_positions,
+            self.gravity_on_laugh,
+            extra_rects,
+        )
+        if len(self._astar_cache) >= 48:
+            cutoff = self._sim_time - ttl
+            self._astar_cache = {k: v for k, v in self._astar_cache.items() if v[0] >= cutoff}
+            if len(self._astar_cache) >= 48:
+                oldest_key = min(self._astar_cache, key=lambda k: self._astar_cache[k][0])
+                self._astar_cache.pop(oldest_key, None)
+        self._astar_cache[key] = (self._sim_time, result)
+        return result
+
     # ------------------------------------------------------------------
     # COLLECTIVE AGENT NEGOTIATION + PER-DECISION SOLVABILITY GATE
     # ------------------------------------------------------------------
     def plan_collective_ambush(self, from_respawn: bool) -> None:
         self._live_solid_cells = set(self._base_solid_cells)
         self._baked_arena_dirty = True
+        self._astar_cache.clear()
 
         strategies = ["Vault-Into-Spike", "Pit-Bait Ambush", "Crossfire Pinch", "Split-Zone Trap"]
         prev_sig = str(self.game_state.last_plan_signatures.get(self.level_number, ""))
@@ -1920,6 +2055,10 @@ class TrapDirector:
         jump_just_released: bool = False,
         dash_just_pressed: bool = False,
     ) -> None:
+        self._sim_time += delta
+        self._fx_time += delta
+        self._astar_checks_this_frame = 0
+
         # Advance pending timers
         if self._pending_timers:
             still: list[list[Any]] = []
@@ -1969,12 +2108,20 @@ class TrapDirector:
 
         # Update Moving Platforms (Fuzzy + Kalman) before player physics so carry delta matches
         if not self.player.is_dead and not self.player.is_locked and self._rewind_lock <= 0.0:
+            captured_fuzzy: dict[str, Any] | None = None
             for pl in self.platforms:
                 if pl.visible:
                     decision = AdaptiveAIBrain.evaluate_platform_fuzzy(
                         pl.position, pl.home_position, pl.patrol_range, self.predictor, self.player.position
                     )
                     pl.apply_fuzzy_decision(decision, delta)
+                    if captured_fuzzy is None or (
+                        str(captured_fuzzy.get("mode", "PATROL")) == "PATROL"
+                        and str(decision.get("mode", "PATROL")) != "PATROL"
+                    ):
+                        captured_fuzzy = dict(decision)
+            if captured_fuzzy is not None:
+                self._last_fuzzy_decision = captured_fuzzy
         else:
             for pl in self.platforms:
                 if pl.visible and self._rewind_lock > 0.0:
@@ -2017,6 +2164,13 @@ class TrapDirector:
             fl.update(delta, None if self.player.is_dead or self.player.is_locked else p_aabb)
 
         if self.player.is_dead or self.player.is_locked:
+            if self.particles is not None:
+                ambient_col = (
+                    self.theme.gravity_glow_rgb
+                    if self.player.gravity_dir < 0
+                    else self.theme.ambient_particle_color
+                )
+                self.particles.update(delta, ambient_color=ambient_col, gravity_dir=self.player.gravity_dir)
             return
 
         # Out-of-bounds pit/ceiling death
@@ -2032,12 +2186,24 @@ class TrapDirector:
 
         # Golden Gear pickup
         for gear in self.golden_gears:
-            gear.check_pickup(p_aabb, self.player.is_dead, self.player.is_locked)
+            if gear.check_pickup(p_aabb, self.player.is_dead, self.player.is_locked):
+                if self.particles is not None:
+                    self.particles.emit_sparkle(gear.position, color=(252, 214, 78), count=14)
+                if not self.assets.headless:
+                    self.hitstop_timer = max(self.hitstop_timer, 0.045)
 
         # Exit Portal check
         for portal in self.exit_portals:
             if portal.check_enter(p_aabb, self.player.is_dead):
                 return
+
+        if self.particles is not None:
+            ambient_col = (
+                self.theme.gravity_glow_rgb
+                if self.player.gravity_dir < 0
+                else self.theme.ambient_particle_color
+            )
+            self.particles.update(delta, ambient_color=ambient_col, gravity_dir=self.player.gravity_dir)
 
         # Kalman predictor update
         self.predictor.update_and_predict(
@@ -2290,6 +2456,7 @@ class TrapDirector:
         if check_origin.distance_to(p_pos) > 220.0:
             check_origin = self.player.spawn_position
 
+        budget_deferred = False
         for _, cand in scored[:2]:
             new_cand = dict(cand)
             test_holes = list(other_holes)
@@ -2303,17 +2470,18 @@ class TrapDirector:
             else:
                 test_holes.append(new_cand)
 
-            ok = LevelSolvabilityChecker.is_level_solvable(
-                self._base_solid_cells,
+            verify = self._cached_find_solvable_path(
                 test_holes,
                 test_walls,
                 test_spikes,
                 check_origin,
-                self._goal_positions,
-                self.gravity_on_laugh,
                 extra_rects,
             )
-            if not ok:
+            if verify is None:
+                budget_deferred = True
+                break
+            self._last_verify_ms = float(verify["elapsed_ms"])
+            if not verify["solvable"]:
                 continue
 
             if best_kind == "spike":
@@ -2390,6 +2558,8 @@ class TrapDirector:
             self._relocate_timer = reloc_cd
             return
 
+        if budget_deferred:
+            return
         self._coord_vetoed += 1
         self._relocate_timer = 0.55
 
@@ -2468,21 +2638,23 @@ class TrapDirector:
                 mcts_res = AdaptiveAIBrain.mcts_select_stair_config(
                     st.position, st.active_config_id, self.predictor, 20, self.rng
                 )
+                raw_visits = mcts_res.get("action_visits")
+                if isinstance(raw_visits, list) and raw_visits:
+                    self._last_stair_visits = [int(v) for v in raw_visits]
                 cand_cfg = mcts_res["config"]
                 if not self._is_stair_config_safe_runtime(st, cand_cfg):
                     self._coord_vetoed += 1
                     continue
                 test_rects = self._collect_platform_and_stair_rects(st, cand_cfg)
-                verify = LevelSolvabilityChecker.find_solvable_path(
-                    self._base_solid_cells,
+                verify = self._cached_find_solvable_path(
                     self._active_plan_holes,
                     self._active_plan_walls,
                     self._active_plan_spikes,
                     self.player.spawn_position,
-                    self._goal_positions,
-                    self.gravity_on_laugh,
                     test_rects,
                 )
+                if verify is None:
+                    break
                 self._last_verify_ms = float(verify["elapsed_ms"])
                 if verify["solvable"]:
                     self._coord_approved += 1
@@ -2552,6 +2724,7 @@ class TrapDirector:
         self.last_cleared_portal_pos = portal.position
         self.player.is_locked = True
         self.player.velocity = Vec2(0.0, 0.0)
+        getattr(self.game_state, "save_ai_memory", lambda: None)()
         for cb in self.on_level_cleared:
             cb()
 
@@ -2659,6 +2832,14 @@ class TrapDirector:
 
         wall_fit = 0.25 + float(self._attempt_wall_pressures) * 0.45 + (1.2 if reason == "wall" else 0.0)
         AdaptiveAIBrain.record_wall_fitness_and_evolve(level_mem, wall_fit, self.rng)
+        getattr(self.game_state, "save_ai_memory", lambda: None)()
+
+        if self.particles is not None:
+            burst_y = self.player.position.y - 23.0 * float(self.player.gravity_dir)
+            death_col = (214, 107, 245) if self.player.gravity_dir < 0 else (242, 92, 79)
+            self.particles.emit_death(Vec2(self.player.position.x, burst_y), color=death_col, count=18)
+        if not self.assets.headless:
+            self.hitstop_timer = max(self.hitstop_timer, 0.045)
 
         if self.game_state.screen_shake_enabled:
             self._shake_strength = 11.0
@@ -2761,6 +2942,59 @@ class TrapDirector:
                 stair_cfg = st.active_config_name
                 stair_score = st.last_mcts_score
                 break
+
+        raw_arms = level_mem.get("spike_arms", [])
+        active_arm_idx = int(level_mem.get("active_spike_arm", 0))
+        spike_arms_out: list[dict[str, Any]] = []
+        for idx, meta in enumerate(AdaptiveAIBrain.SPIKE_ARMS):
+            arm_mem = raw_arms[idx] if idx < len(raw_arms) else {}
+            spike_arms_out.append(
+                {
+                    "name": str(meta.get("name", f"Arm{idx}")),
+                    "alpha": float(arm_mem.get("alpha", 1.2)),
+                    "beta": float(arm_mem.get("beta", 1.2)),
+                    "pulls": int(arm_mem.get("pulls", 0)),
+                    "hits": int(arm_mem.get("hits", 0)),
+                    "active": idx == active_arm_idx,
+                }
+            )
+
+        raw_hist = level_mem.get("wall_fitness_history")
+        if isinstance(raw_hist, list) and raw_hist:
+            wall_fitness_history = [float(v) for v in raw_hist]
+        else:
+            wall_fitness_history = [float(level_mem.get("wall_best_fitness", 0.5))]
+
+        wall_genome = {
+            "range_mult": float(self._active_wall_genome.get("range_mult", 1.0)),
+            "telegraph_scale": float(self._active_wall_genome.get("telegraph_scale", 1.0)),
+            "combo_weight": float(self._active_wall_genome.get("combo_weight", 1.0)),
+            "lead_time": float(self._active_wall_genome.get("lead_time", 0.16)),
+        }
+
+        fz = self._last_fuzzy_decision
+        fuzzy_out = {
+            "mode": str(fz.get("mode", plat_mode)),
+            "mu_land": float(fz.get("mu_land_close", 0.0)),
+            "mu_air": float(fz.get("mu_airborne", 0.0)),
+            "mu_near": float(fz.get("mu_player_near", 0.0)),
+            "disrupt": float(fz.get("disrupt_rule", fz.get("disrupt_strength", 0.0))),
+        }
+
+        expected_cfgs = len(AdaptiveAIBrain.STAIR_CONFIGS)
+        stair_visits = [int(v) for v in self._last_stair_visits[:expected_cfgs]]
+        if len(stair_visits) < expected_cfgs:
+            stair_visits.extend([0] * (expected_cfgs - len(stair_visits)))
+
+        kalman_out = {
+            "vx": float(self.predictor.est_vel.x),
+            "vy": float(self.predictor.est_vel.y),
+            "has_landing": bool(self.predictor.has_landing),
+            "ttl": float(self.predictor.time_to_landing),
+            "gain_pos": float(getattr(self.predictor, "kalman_gain_pos", 0.0)),
+            "innovation_px": float(getattr(self.predictor, "innovation_px", 0.0)),
+        }
+
         return {
             "strategy": self._strategy_name,
             "path_verified": self._path_verified,
@@ -2775,21 +3009,99 @@ class TrapDirector:
             "vetoed": self._coord_vetoed,
             "verify_ms": self._last_verify_ms,
             "bot_status": self.bot_player.status_text,
+            "spike_arms": spike_arms_out,
+            "wall_fitness_history": wall_fitness_history,
+            "wall_genome": wall_genome,
+            "fuzzy": fuzzy_out,
+            "stair_visits": stair_visits,
+            "kalman": kalman_out,
         }
 
     # ------------------------------------------------------------------
     # RENDERING
     # ------------------------------------------------------------------
+    def _deoverlap_agent_bubbles(self) -> None:
+        visible_agents = [ag for ag in self.agents if ag.speech_bubble.visible]
+        if len(visible_agents) < 2:
+            return
+        pad_x = 8.0
+        pad_y = 6.0
+        visible_agents.sort(
+            key=lambda ag: (
+                ag.speech_bubble.get_screen_rect().center.y,
+                ag.speech_bubble.get_screen_rect().center.x,
+            )
+        )
+        for _ in range(4):
+            moved = False
+            for i in range(len(visible_agents)):
+                bi = visible_agents[i].speech_bubble
+                ri = bi.get_screen_rect()
+                for j in range(i + 1, len(visible_agents)):
+                    bj = visible_agents[j].speech_bubble
+                    rj = bj.get_screen_rect()
+                    ix0 = max(ri.left - pad_x * 0.5, rj.left - pad_x * 0.5)
+                    ix1 = min(ri.right + pad_x * 0.5, rj.right + pad_x * 0.5)
+                    iy0 = max(ri.top - pad_y * 0.5, rj.top - pad_y * 0.5)
+                    iy1 = min(ri.bottom + pad_y * 0.5, rj.bottom + pad_y * 0.5)
+                    if ix1 <= ix0 or iy1 <= iy0:
+                        continue
+                    overlap_h = iy1 - iy0
+                    overlap_w = ix1 - ix0
+                    # Prefer separating vertically; fall back to horizontal if vertical hits edge
+                    bi_top_new = ri.top - overlap_h * 0.5
+                    bj_top_new = rj.top + overlap_h * 0.5
+                    bi.set_screen_rect_pos(ri.left, bi_top_new, visible_agents[i].position)
+                    bj.set_screen_rect_pos(rj.left, bj_top_new, visible_agents[j].position)
+                    ri_after = bi.get_screen_rect()
+                    rj_after = bj.get_screen_rect()
+                    if (
+                        ri_after.bottom + pad_y * 0.5 > rj_after.top - pad_y * 0.5
+                        and ri_after.right + pad_x * 0.5 > rj_after.left - pad_x * 0.5
+                        and rj_after.right + pad_x * 0.5 > ri_after.left - pad_x * 0.5
+                    ):
+                        # Push apart vertically by full remaining overlap downward first, else horizontally
+                        rem = (ri_after.bottom + pad_y) - rj_after.top
+                        bj.set_screen_rect_pos(rj_after.left, rj_after.top + rem, visible_agents[j].position)
+                        rj_check = bj.get_screen_rect()
+                        if rj_check.top < ri_after.bottom + pad_y * 0.5:
+                            push_x = (overlap_w + pad_x) * 0.5
+                            if ri_after.center.x <= rj_check.center.x:
+                                bi.set_screen_rect_pos(
+                                    ri_after.left - push_x, ri_after.top, visible_agents[i].position
+                                )
+                                bj.set_screen_rect_pos(
+                                    rj_check.left + push_x, rj_check.top, visible_agents[j].position
+                                )
+                            else:
+                                bi.set_screen_rect_pos(
+                                    ri_after.left + push_x, ri_after.top, visible_agents[i].position
+                                )
+                                bj.set_screen_rect_pos(
+                                    rj_check.left - push_x, rj_check.top, visible_agents[j].position
+                                )
+                    ri = bi.get_screen_rect()
+                    moved = True
+            if not moved:
+                break
+
     def _get_baked_arena(self) -> pygame.Surface:
         if self._baked_arena_surf is None or self._baked_arena_dirty:
             surf = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
             if not self.assets.headless and pygame.display.get_surface() is not None:
                 surf = surf.convert()
             bg = self.assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
-            surf.blit(bg, (0, 0))
-            tile_surf = self.assets.get_scaled("sprites/tile_block.png", 40, 40)
+            graded_bg = apply_stage_theme_to_bg(bg, self.theme)
+            surf.blit(graded_bg, (0, 0))
+            base_tile = self.assets.get_scaled("sprites/tile_block.png", 40, 40)
+            tile_surf = self.assets.tint_surface(base_tile, self.theme.tile_tint)
+            accent_rgb = self.theme.tile_accent_rgb
             for c, r in self._live_solid_cells:
-                surf.blit(tile_surf, (c * 40, r * 40))
+                tx = c * 40
+                ty = r * 40
+                surf.blit(tile_surf, (tx, ty))
+                if (c, r - 1) not in self._live_solid_cells:
+                    pygame.draw.line(surf, accent_rgb, (tx + 1, ty + 1), (tx + 38, ty + 1), 2)
             self._baked_arena_surf = surf
             self._baked_arena_dirty = False
         return self._baked_arena_surf
@@ -2826,14 +3138,28 @@ class TrapDirector:
 
         self.player.render(target, self.assets)
 
+        if self.particles is not None:
+            self.particles.render(target)
+
         for ag in self.agents:
             ag.render(target, self.assets)
+        self._deoverlap_agent_bubbles()
         for ag in self.agents:
             ag.render_bubble(target, self.assets)
 
         if target is not surface:
             surface.fill((20, 25, 36))
             surface.blit(target, (ox, oy))
+
+        # Persistent subtle violet antigravity cues while inverted
+        if self.player.gravity_dir < 0:
+            render_antigravity_cues(
+                surface,
+                VIEWPORT_W,
+                VIEWPORT_H,
+                self._fx_time,
+                self.theme.gravity_glow_rgb,
+            )
 
         # Gravity flash + banner
         if self._grav_flash_alpha > 0.01:

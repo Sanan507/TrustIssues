@@ -328,6 +328,7 @@ class SettingsModal:
         self.audio = audio
         self.allow_reset = allow_reset
         self._reset_armed = False
+        self._ai_reset_status = ""
         self._controls_open = False
         self._tactics_open = False
         self._settings_open = False
@@ -382,7 +383,7 @@ class SettingsModal:
         )
 
         #settings modal buttons
-        set_h = 440 if self.allow_reset else 356
+        set_h = 472 if self.allow_reset else 404
         set_y = (VIEWPORT_H - set_h) // 2
         self.set_rect = pygame.Rect((VIEWPORT_W - 480) // 2, set_y, 480, set_h)
         self.set_close_btn = Button(
@@ -413,8 +414,16 @@ class SettingsModal:
             style="glass",
             font_size=14,
         )
+        self.reset_ai_btn = Button(
+            pygame.Rect(self.set_rect.right - 188, self.set_rect.y + 322, 160, 34),
+            "Reset AI Memory",
+            self._click_reset_ai,
+            style="glass",
+            accent=(71, 219, 250, 215),
+            font_size=13,
+        )
         self.reset_btn = Button(
-            pygame.Rect(self.set_rect.x + 28, self.set_rect.y + 336, self.set_rect.w - 56, 40),
+            pygame.Rect(self.set_rect.x + 28, self.set_rect.y + 402, self.set_rect.w - 56, 40),
             "Reset Saved Progress",
             self._click_reset,
             style="glass",
@@ -440,12 +449,14 @@ class SettingsModal:
     def open(self):
         self.audio.play_sfx("button")
         self._reset_armed = False
+        self._ai_reset_status = ""
         self.refresh()
         self._settings_open = True
 
     def close(self):
         self.audio.play_sfx("button")
         self._reset_armed = False
+        self._ai_reset_status = ""
         self._listening_action = None
         self._key_warning = ""
         self._key_warning_timer = 0.0
@@ -549,6 +560,13 @@ class SettingsModal:
         self.game_state.set_screen_shake_enabled(not self.game_state.screen_shake_enabled)
         self.refresh()
 
+    def _click_reset_ai(self):
+        self.audio.play_sfx("button")
+        reset_fn = getattr(self.game_state, "reset_ai_memory", lambda: None)
+        reset_fn()
+        self._ai_reset_status = "AI memory cleared — traps will re-learn from scratch."
+        self.refresh()
+
     def _click_reset(self):
         self.audio.play_sfx("button")
         if not self._reset_armed:
@@ -636,6 +654,7 @@ class SettingsModal:
                 self.set_shake_btn,
                 self.set_controls_btn,
                 self.set_tactics_btn,
+                self.reset_ai_btn,
                 self.reset_btn,
             ):
                 if btn.handle_event(event, mouse_pos):
@@ -663,6 +682,7 @@ class SettingsModal:
                 self.set_shake_btn,
                 self.set_controls_btn,
                 self.set_tactics_btn,
+                self.reset_ai_btn,
                 self.reset_btn,
             ):
                 btn.update_hover(mouse_pos)
@@ -780,6 +800,9 @@ class SettingsModal:
         surface.blit(
             f_body.render("Vault Tactics", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 276)
         )
+        surface.blit(
+            f_body.render("AI Memory", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 328)
+        )
         self._render_audio_control(
             surface,
             self.sound_icon_rect,
@@ -797,6 +820,11 @@ class SettingsModal:
         self.set_shake_btn.render(surface, f_btn)
         self.set_controls_btn.render(surface, f_btn)
         self.set_tactics_btn.render(surface, f_btn)
+        self.reset_ai_btn.render(surface, assets.get_font("display", 13))
+        if self._ai_reset_status:
+            f_status = assets.get_font("body", 12)
+            st_surf = f_status.render(self._ai_reset_status, True, EMERALD_ACCENT)
+            surface.blit(st_surf, (self.set_rect.x + 28, self.set_rect.y + 366))
         self.reset_btn.render(surface, f_btn)
 
     def _render_audio_control(self, surface, icon_rect, bar_rect, volume, enabled):
