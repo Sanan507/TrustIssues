@@ -342,10 +342,19 @@ class LevelSelectModal:
 class SettingsModal:
     #shared settings, controls, and tactics modal for main menu and pause menu
 
-    def __init__(self, game_state, audio, allow_reset=True):
+    def __init__(
+        self,
+        game_state,
+        audio,
+        allow_reset=True,
+        on_toggle_fullscreen=None,
+        get_fullscreen=None,
+    ):
         self.game_state = game_state
         self.audio = audio
         self.allow_reset = allow_reset
+        self._on_toggle_fullscreen = on_toggle_fullscreen
+        self._get_fullscreen = get_fullscreen
         self._reset_armed = False
         self._ai_reset_status = ""
         self._controls_open = False
@@ -402,7 +411,7 @@ class SettingsModal:
         )
 
         #settings modal buttons
-        set_h = 472 if self.allow_reset else 404
+        set_h = 516 if self.allow_reset else 448
         set_y = (VIEWPORT_H - set_h) // 2
         self.set_rect = pygame.Rect((VIEWPORT_W - 480) // 2, set_y, 480, set_h)
         self.set_close_btn = Button(
@@ -412,29 +421,36 @@ class SettingsModal:
             style="glass",
             font_size=14,
         )
+        self.set_fullscreen_btn = Button(
+            pygame.Rect(self.set_rect.right - 158, self.set_rect.y + 162, 130, 34),
+            "Windowed",
+            self._toggle_fullscreen,
+            style="glass",
+            font_size=13,
+        )
         self.set_shake_btn = Button(
-            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 166, 110, 34),
+            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 210, 110, 34),
             "On",
             self._toggle_shake,
             style="glass",
             font_size=14,
         )
         self.set_controls_btn = Button(
-            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 218, 110, 34),
+            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 258, 110, 34),
             "Configure",
             self._open_controls,
             style="glass",
             font_size=14,
         )
         self.set_tactics_btn = Button(
-            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 270, 110, 34),
+            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 306, 110, 34),
             "View",
             self._open_tactics,
             style="glass",
             font_size=14,
         )
         self.reset_ai_btn = Button(
-            pygame.Rect(self.set_rect.right - 188, self.set_rect.y + 322, 160, 34),
+            pygame.Rect(self.set_rect.right - 188, self.set_rect.y + 354, 160, 34),
             "Reset AI Memory",
             self._click_reset_ai,
             style="glass",
@@ -442,7 +458,7 @@ class SettingsModal:
             font_size=13,
         )
         self.reset_btn = Button(
-            pygame.Rect(self.set_rect.x + 28, self.set_rect.y + 402, self.set_rect.w - 56, 40),
+            pygame.Rect(self.set_rect.x + 28, self.set_rect.y + 444, self.set_rect.w - 56, 40),
             "Reset Saved Progress",
             self._click_reset,
             style="glass",
@@ -483,7 +499,15 @@ class SettingsModal:
         self._controls_open = False
         self._tactics_open = False
 
+    def _toggle_fullscreen(self):
+        self.audio.play_sfx("button")
+        if self._on_toggle_fullscreen is not None:
+            self._on_toggle_fullscreen()
+        self.refresh()
+
     def refresh(self):
+        is_fs = bool(self._get_fullscreen()) if self._get_fullscreen is not None else False
+        self.set_fullscreen_btn.text = "Fullscreen" if is_fs else "Windowed"
         self.set_shake_btn.text = "On" if self.game_state.screen_shake_enabled else "Off"
         self.reset_btn.text = "Click Again to Confirm Reset" if self._reset_armed else "Reset Saved Progress"
         for action, btn in self._key_buttons.items():
@@ -670,6 +694,7 @@ class SettingsModal:
         if self._settings_open:
             for btn in (
                 self.set_close_btn,
+                self.set_fullscreen_btn,
                 self.set_shake_btn,
                 self.set_controls_btn,
                 self.set_tactics_btn,
@@ -698,6 +723,7 @@ class SettingsModal:
         elif self._settings_open:
             for btn in (
                 self.set_close_btn,
+                self.set_fullscreen_btn,
                 self.set_shake_btn,
                 self.set_controls_btn,
                 self.set_tactics_btn,
@@ -811,16 +837,19 @@ class SettingsModal:
             f_body.render("Music", True, TEXT_LIGHT), (self.set_rect.x + 28 + 210, self.set_rect.y + 86)
         )
         surface.blit(
-            f_body.render("Screen Shake", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 172)
+            f_body.render("Display Mode", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 168)
         )
         surface.blit(
-            f_body.render("Controls", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 224)
+            f_body.render("Screen Shake", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 216)
         )
         surface.blit(
-            f_body.render("Vault Tactics", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 276)
+            f_body.render("Controls", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 264)
         )
         surface.blit(
-            f_body.render("AI Memory", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 328)
+            f_body.render("Vault Tactics", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 312)
+        )
+        surface.blit(
+            f_body.render("AI Memory", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 360)
         )
         self._render_audio_control(
             surface,
@@ -836,6 +865,7 @@ class SettingsModal:
             self.game_state.music_volume,
             self.game_state.music_enabled,
         )
+        self.set_fullscreen_btn.render(surface, assets.get_font("display", 13))
         self.set_shake_btn.render(surface, f_btn)
         self.set_controls_btn.render(surface, f_btn)
         self.set_tactics_btn.render(surface, f_btn)
@@ -843,7 +873,7 @@ class SettingsModal:
         if self._ai_reset_status:
             f_status = assets.get_font("body", 12)
             st_surf = f_status.render(self._ai_reset_status, True, EMERALD_ACCENT)
-            surface.blit(st_surf, (self.set_rect.x + 28, self.set_rect.y + 366))
+            surface.blit(st_surf, (self.set_rect.x + 28, self.set_rect.y + 398))
         self.reset_btn.render(surface, f_btn)
 
     def _render_audio_control(self, surface, icon_rect, bar_rect, volume, enabled):
@@ -898,11 +928,19 @@ class PauseOverlay:
         on_restart: Callable[[], None],
         on_select_level: Callable[[int], None],
         on_main_menu: Callable[[], None],
+        on_toggle_fullscreen: Callable[[], None] | None = None,
+        get_fullscreen: Callable[[], bool] | None = None,
     ) -> None:
         self.game_state = game_state
         self.audio = audio
         self.visible: bool = False
-        self.settings_modal = SettingsModal(game_state, audio, allow_reset=False)
+        self.settings_modal = SettingsModal(
+            game_state,
+            audio,
+            allow_reset=False,
+            on_toggle_fullscreen=on_toggle_fullscreen,
+            get_fullscreen=get_fullscreen,
+        )
 
         self.card_rect = pygame.Rect((VIEWPORT_W - 420) // 2, 130, 420, 460)
         cx = self.card_rect.x + 28
@@ -1042,6 +1080,8 @@ class TitleScreen:
         on_select_level: Callable[[int], None],
         on_story: Callable[[], None],
         on_exit: Callable[[], None] | None = None,
+        on_toggle_fullscreen: Callable[[], None] | None = None,
+        get_fullscreen: Callable[[], bool] | None = None,
     ) -> None:
         self.game_state = game_state
         self.audio = audio
@@ -1049,6 +1089,8 @@ class TitleScreen:
         self.on_continue = on_continue
         self.on_story = on_story
         self.on_exit = on_exit
+        self._on_toggle_fullscreen = on_toggle_fullscreen
+        self._get_fullscreen = get_fullscreen
 
         self._bob_t: float = 0.0
         rng = random.Random()
@@ -1117,13 +1159,26 @@ class TitleScreen:
         ]
 
         self.level_select = LevelSelectModal(game_state, audio, on_select_level)
-        self.settings_modal = SettingsModal(game_state, audio, allow_reset=False)
+        self.settings_modal = SettingsModal(
+            game_state,
+            audio,
+            allow_reset=False,
+            on_toggle_fullscreen=on_toggle_fullscreen,
+            get_fullscreen=get_fullscreen,
+        )
 
         self.card_rect = pygame.Rect((VIEWPORT_W - 690) // 2, 136, 690, 446)
         self.settings_btn = Button(
             pygame.Rect(VIEWPORT_W - 58, 18, 38, 38),
             "",
             self._open_settings,
+            style="glass",
+            font_size=14,
+        )
+        self.fullscreen_btn = Button(
+            pygame.Rect(VIEWPORT_W - 104, 18, 38, 38),
+            "",
+            self._toggle_fullscreen,
             style="glass",
             font_size=14,
         )
@@ -1216,6 +1271,11 @@ class TitleScreen:
     def _open_settings(self) -> None:
         self.settings_modal.open()
 
+    def _toggle_fullscreen(self) -> None:
+        self.audio.play_sfx("button")
+        if self._on_toggle_fullscreen is not None:
+            self._on_toggle_fullscreen()
+
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
         if self.level_select.visible:
             if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_p):
@@ -1226,6 +1286,7 @@ class TitleScreen:
             return self.settings_modal.handle_event(event, mouse_pos)
 
         for btn in (
+            self.fullscreen_btn,
             self.settings_btn,
             self.continue_btn,
             self.play_btn,
@@ -1246,6 +1307,7 @@ class TitleScreen:
             self.settings_modal.update(delta, mouse_pos)
             return
         for btn in (
+            self.fullscreen_btn,
             self.settings_btn,
             self.continue_btn,
             self.play_btn,
@@ -1394,7 +1456,29 @@ class TitleScreen:
 
         f_btn = assets.get_font("display", 14)
 
-        # Beveled top-right Settings gear button
+        # Beveled top-right Fullscreen & Settings icon buttons
+        self.fullscreen_btn.render(surface, f_btn)
+        fr = self.fullscreen_btn.rect
+        fc = (242, 206, 98) if self.fullscreen_btn.hovered else (206, 214, 228)
+        cx_f, cy_f = fr.center
+        is_fs = bool(self._get_fullscreen()) if self._get_fullscreen is not None else False
+        off = 8
+        arm = 4
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                px_f = cx_f + sx * off
+                py_f = cy_f + sy * off
+                if is_fs:
+                    # Inward corners hint to exit fullscreen
+                    cx_in = px_f - sx * arm
+                    cy_in = py_f - sy * arm
+                    pygame.draw.line(surface, fc, (cx_in, cy_in), (cx_in, py_f - sy), 2)
+                    pygame.draw.line(surface, fc, (cx_in, cy_in), (px_f - sx, cy_in), 2)
+                else:
+                    # Outward corners hint to enter fullscreen
+                    pygame.draw.line(surface, fc, (px_f, py_f), (px_f - sx * arm, py_f), 2)
+                    pygame.draw.line(surface, fc, (px_f, py_f), (px_f, py_f - sy * arm), 2)
+
         self.settings_btn.render(surface, f_btn)
         gear_sp = assets.get_scaled("sprites/golden_gear.png", 20, 20)
         if self.settings_btn.hovered:

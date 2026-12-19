@@ -15,6 +15,7 @@ from trust_issues.config import FIXED_DT
 from trust_issues.entities.player import PlayerExplorer
 from trust_issues.math_utils import RectF, Vec2
 from trust_issues.particles import ParticleSystem
+from trust_issues.storage import LocalStorage
 
 
 class _FakeSound:
@@ -337,3 +338,14 @@ def test_particle_system_emit_cap_update_and_render() -> None:
         ps.update(0.05, ambient_color=(180, 130, 255), gravity_dir=-1)
     assert ps.count == 0
     assert ps.ambient_count == 12
+
+
+def test_app_toggle_fullscreen_and_f11_hotkey() -> None:
+    app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
+    assert app.is_fullscreen is False
+    app.toggle_fullscreen()
+    assert app.is_fullscreen is True
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, mod=0))
+    assert app.is_fullscreen is False
+    app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=pygame.KMOD_ALT))
+    assert app.is_fullscreen is True

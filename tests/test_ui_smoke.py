@@ -220,6 +220,13 @@ def test_ai_debug_overlay_full_and_fallback_telemetry() -> None:
     assert overlay.handle_event(rup, overlay.replan_btn.rect.center) is True
     assert replanned is True
 
+    # Close (x) button disables AI telemetry cleanly
+    cpos = overlay._close_rect.center
+    cdown = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=cpos)
+    assert overlay.handle_event(cdown, cpos) is True
+    assert gs.ai_debug_enabled is False
+    gs.set_ai_debug_enabled(True)
+
     # Minimal fallback telemetry dict renders cleanly on both tabs
     gs.set_bot_player_enabled(False)
     minimal_director = SimpleNamespace(get_debug_telemetry=lambda: {"path_verified": False})
@@ -347,5 +354,39 @@ def test_settings_modal_reset_ai_memory_separate_from_progress() -> None:
 
     assert ai_resets == 2
     assert progress_resets == 0
+
+
+def test_settings_fullscreen_toggle_and_esc_close() -> None:
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    dummy_audio = SimpleNamespace(play_sfx=lambda _name: None)
+
+    fs_state = {"on": False}
+
+    def _toggle_fs() -> None:
+        fs_state["on"] = not fs_state["on"]
+
+    modal = SettingsModal(
+        gs,
+        dummy_audio,
+        allow_reset=True,
+        on_toggle_fullscreen=_toggle_fs,
+        get_fullscreen=lambda: fs_state["on"],
+    )
+    modal.open()
+    modal.render(canvas, assets)
+    assert modal.set_fullscreen_btn.text == "Windowed"
+
+    fpos = modal.set_fullscreen_btn.rect.center
+    assert modal.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=fpos), fpos) is True
+    assert modal.handle_event(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=fpos), fpos) is True
+    assert fs_state["on"] is True
+    assert modal.set_fullscreen_btn.text == "Fullscreen"
+
+    esc = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+    assert modal.handle_event(esc, (0, 0)) is True
+    assert modal.is_open is False
 
 

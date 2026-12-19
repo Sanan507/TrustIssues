@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 
 import pygame
@@ -26,6 +27,21 @@ from .ui import (
 )
 
 
+def _enable_windows_dpi_awareness() -> None:
+    """Prevent Windows 125%/150% DPI scaling from pushing the titlebar off-screen."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()
+    except (ImportError, OSError):
+        pass
+
+
 class TrustIssuesApp:
     """Interactive and headless game application for Trust-Issues."""
 
@@ -37,6 +53,9 @@ class TrustIssuesApp:
         storage: LocalStorage | None = None,
     ) -> None:
         self.headless = headless
+        self.is_fullscreen: bool = False
+        if not headless:
+            _enable_windows_dpi_awareness()
         if not pygame.get_init():
             pygame.init()
         if not pygame.font.get_init():
@@ -46,7 +65,14 @@ class TrustIssuesApp:
             self.window: pygame.Surface | None = None
             self.canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
         else:
-            self.window = pygame.display.set_mode((VIEWPORT_W, VIEWPORT_H), pygame.RESIZABLE)
+            info = pygame.display.Info()
+            max_w = max(640, int(info.current_w) - 40)
+            max_h = max(360, int(info.current_h) - 84)
+            scale = min(1.0, max_w / VIEWPORT_W, max_h / VIEWPORT_H)
+            win_w = max(640, int(round(VIEWPORT_W * scale)))
+            win_h = max(360, int(round(VIEWPORT_H * scale)))
+            self._windowed_size = (win_w, win_h)
+            self.window = pygame.display.set_mode(self._windowed_size, pygame.RESIZABLE)
             pygame.display.set_caption("Trust-Issues")
             self.canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
 
@@ -74,6 +100,8 @@ class TrustIssuesApp:
             on_restart=self._restart_stage,
             on_select_level=self._start_level_from_select,
             on_main_menu=self.go_to_title,
+            on_toggle_fullscreen=self.toggle_fullscreen,
+            get_fullscreen=lambda: self.is_fullscreen,
         )
         self.title_screen = TitleScreen(
             self.game_state,
@@ -83,6 +111,8 @@ class TrustIssuesApp:
             on_select_level=self._start_level_from_select,
             on_story=self._open_story_from_title,
             on_exit=self._quit_game,
+            on_toggle_fullscreen=self.toggle_fullscreen,
+            get_fullscreen=lambda: self.is_fullscreen,
         )
         self.story_screen = StoryIntroScreen(
             self.game_state,
@@ -165,6 +195,23 @@ class TrustIssuesApp:
 
     def _quit_game(self) -> None:
         self.running = False
+
+    def toggle_fullscreen(self) -> None:
+        """Toggle between native fullscreen and resizable windowed mode (safe headless)."""
+        self.is_fullscreen = not self.is_fullscreen
+        if self.headless or self.window is None:
+            return
+        try:
+            if self.is_fullscreen:
+                self.window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+            else:
+                size = getattr(self, "_windowed_size", (VIEWPORT_W, VIEWPORT_H))
+                self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
+            pygame.display.set_caption("Trust-Issues")
+        except pygame.error:
+            self.is_fullscreen = False
+            size = getattr(self, "_windowed_size", (VIEWPORT_W, VIEWPORT_H))
+            self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
 
     def _start_new_run(self, play_story: bool = True) -> None:
         self.game_state.prepare_new_run(play_story=play_story)
@@ -409,6 +456,12 @@ class TrustIssuesApp:
         if event.type == pygame.QUIT:
             self.running = False
             return
+
+        if event.type == pygame.KEYDOWN:
+            is_alt_enter = event.key == pygame.K_RETURN and bool(event.mod & pygame.KMOD_ALT)
+            if event.key == pygame.K_F11 or is_alt_enter:
+                self.toggle_fullscreen()
+                return
 
         mpos = self._window_to_canvas(pygame.mouse.get_pos())
         if self.shatter.active or self.zoom_transition.active:
