@@ -6,7 +6,7 @@ import math
 import random
 from pathlib import Path
 
-from trust_issues.ai import AdaptiveAIBrain, BotPlayer, PlayerPredictor
+from trust_issues.ai import AdaptiveAIBrain, BotPlayer, LevelSolvabilityChecker, PlayerPredictor
 from trust_issues.ai.adaptive_ai_brain import WALL_FITNESS_HISTORY_CAP, sanitize_ai_memory
 from trust_issues.entities import PlayerExplorer
 from trust_issues.game_state import AI_MEMORY_KEY, GameState
@@ -313,3 +313,42 @@ def test_game_state_timer_pauses_during_stage_intro(tmp_path: Path) -> None:
     assert gs.elapsed_time == 1.5
     assert gs.level_elapsed_time == 1.5
     assert gs._auto_save_accum == 1.5
+
+
+def test_bot_player_overhang_escape_and_vertical_bounce_stuck() -> None:
+    bot = BotPlayer()
+    # Solid floor at row 15, overhang directly above player at col 5 row 12 (open left at col 4)
+    solid = {(c, 15) for c in range(32)} | {(5, 12), (6, 12), (7, 12)}
+    player = PlayerExplorer(Vec2(220.0, 600.0))  # col 5, standing on floor
+    player.on_floor = True
+    # Target is directly above the overhang
+    bot.set_path([Vec2(220.0, 578.0), Vec2(220.0, 420.0), Vec2(180.0, 420.0)])
+    cmd = bot.compute_controls(player, 1.0 / 60.0, solid, [], [], [], [Vec2(1140.0, 600.0)])
+    assert cmd["move"] == -1.0
+    assert cmd["jump_pressed"] is False
+    assert bot.status_text == "Clearing Ledge"
+
+    # Vertical bouncing in place without net horizontal/waypoint progress must trigger needs_repath
+    bot2 = BotPlayer()
+    bot2.set_path([Vec2(220.0, 578.0), Vec2(600.0, 578.0)])
+    p2 = PlayerExplorer(Vec2(220.0, 600.0))
+    for i in range(75):
+        p2.position = Vec2(220.0, 600.0 - (20.0 if (i % 4 < 2) else 0.0))
+        p2.on_floor = i % 4 >= 2
+        bot2.compute_controls(p2, 1.0 / 60.0, {(c, 15) for c in range(32)}, [], [], [], [Vec2(600.0, 600.0)])
+    assert bot2.needs_repath is True
+
+
+def test_find_path_from_current_upright_and_inverted() -> None:
+    solid = {(c, 0) for c in range(32)} | {(c, 15) for c in range(32)}
+    res_up = LevelSolvabilityChecker.find_path_from_current(
+        solid, [], [], [], Vec2(120.0, 600.0), [Vec2(900.0, 600.0)], gravity_dir=1
+    )
+    assert res_up["solvable"] is True
+    assert len(res_up["path_points"]) >= 2
+
+    res_inv = LevelSolvabilityChecker.find_path_from_current(
+        solid, [], [], [], Vec2(120.0, 86.0), [Vec2(900.0, 40.0)], gravity_dir=-1
+    )
+    assert res_inv["solvable"] is True
+    assert len(res_inv["path_points"]) >= 2

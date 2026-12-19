@@ -236,6 +236,7 @@ class TrapDirector:
         self.predictor = PlayerPredictor()
         self.bot_player = BotPlayer()
         self.verified_path_points: list[Vec2] = []
+        self._bot_repath_cd: float = 0.0
 
         self._active_plan_holes: list[dict[str, Any]] = []
         self._active_plan_walls: list[dict[str, Any]] = []
@@ -2089,6 +2090,7 @@ class TrapDirector:
         self._coord_cooldown = max(0.0, self._coord_cooldown - delta)
         self._laugh_cooldown = max(0.0, self._laugh_cooldown - delta)
         self._gravity_cooldown = max(0.0, self._gravity_cooldown - delta)
+        self._bot_repath_cd = max(0.0, self._bot_repath_cd - delta)
 
         # Update dynamic visuals/timers on all traps & actors
         for sp in self.spikes:
@@ -2130,6 +2132,8 @@ class TrapDirector:
         # Bot controls
         if self.game_state.bot_player_enabled and not self.player.is_dead and not self.player.is_locked:
             self.player.bot_controlled = True
+            if self.bot_player.needs_repath:
+                self._repath_bot_from_current(force=False)
             cmd = self.bot_player.compute_controls(
                 self.player,
                 delta,
@@ -2138,6 +2142,8 @@ class TrapDirector:
                 self.floors,
                 self.walls,
                 self._goal_positions,
+                self.platforms,
+                self.stairs,
             )
             self.player.set_bot_input(
                 float(cmd["move"]),
@@ -2661,7 +2667,7 @@ class TrapDirector:
                     self._path_verified = True
                     self.verified_path_points = list(verify["path_points"])
                     if self.game_state.bot_player_enabled:
-                        self.bot_player.set_path(self.verified_path_points)
+                        self.bot_player.set_path(self.verified_path_points, current_pos=self.player.position)
                     st.request_config(mcts_res)
                     self._notify_agent_taunt(AgentType.WALL, "surprise", st.position)
                 else:
@@ -2801,6 +2807,8 @@ class TrapDirector:
                 return
             new_dir = -self.player.gravity_dir
             self.player.set_gravity_dir(new_dir)
+            if self.game_state.bot_player_enabled:
+                self._repath_bot_from_current(force=True)
             self.audio.play_sfx("gravity", 0.04)
             if self.game_state.screen_shake_enabled:
                 self._shake_strength = 6.0
@@ -2815,6 +2823,27 @@ class TrapDirector:
 
         self._schedule(0.32, _flip)
         self._schedule(1.27, _hide)
+
+    def _repath_bot_from_current(self, force: bool = False) -> None:
+        if not force and self._bot_repath_cd > 0.0:
+            return
+        self._bot_repath_cd = 0.65
+        self.bot_player.needs_repath = False
+        extra_rects = self._collect_platform_and_stair_rects()
+        verify = LevelSolvabilityChecker.find_path_from_current(
+            self._base_solid_cells,
+            self._active_plan_holes,
+            self._active_plan_walls,
+            self._active_plan_spikes,
+            self.player.position,
+            self._goal_positions,
+            self.player.gravity_dir,
+            extra_rects,
+        )
+        self._last_verify_ms = float(verify["elapsed_ms"])
+        if verify["solvable"] and verify["path_points"]:
+            self.verified_path_points = list(verify["path_points"])
+            self.bot_player.set_path(self.verified_path_points, current_pos=self.player.position)
 
     def _on_player_died(self, reason: str) -> None:
         self.game_state.record_death()

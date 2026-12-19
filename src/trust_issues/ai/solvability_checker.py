@@ -108,6 +108,7 @@ class LevelSolvabilityChecker:
                 "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
             }
 
+        inverted_pts: list[Vec2] = []
         if check_inverted_ceiling:
             ceil_spawn = Vec2(spawn_pos.x, 80.0)
             res_ci = cls._search_path(
@@ -130,10 +131,61 @@ class LevelSolvabilityChecker:
                     "nodes_explored": total_nodes,
                     "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                 }
+            inverted_pts = list(res_cs["path_points"])
 
-        return {
+        out: dict[str, Any] = {
             "solvable": True,
             "path_points": res_shifted["path_points"],
+            "nodes_explored": total_nodes,
+            "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+        }
+        if check_inverted_ceiling:
+            out["inverted_path_points"] = inverted_pts
+        return out
+
+    @classmethod
+    def find_path_from_current(
+        cls,
+        base_solid_cells: set[tuple[int, int]],
+        holes: list[dict[str, Any]],
+        walls: list[dict[str, Any]],
+        spikes: list[dict[str, Any]],
+        current_feet_pos: Vec2,
+        goal_positions: list[Vec2],
+        gravity_dir: int = 1,
+        extra_solid_rects: list[RectF] | None = None,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        if not goal_positions:
+            return {"solvable": False, "path_points": [], "nodes_explored": 0, "elapsed_ms": 0.0}
+
+        effective_solid = cls._build_effective_solid(base_solid_cells, holes)
+        spike_rects = [s["rect"] for s in spikes]
+        idle_walls: list[RectF] = [w["rect_idle"] for w in walls]
+        shifted_walls: list[RectF] = [w["rect_shifted"] for w in walls]
+        if extra_solid_rects:
+            idle_walls.extend(extra_solid_rects)
+            shifted_walls.extend(extra_solid_rects)
+
+        g_dir = 1 if gravity_dir >= 0 else -1
+        start_pt = (
+            current_feet_pos
+            if g_dir > 0
+            else Vec2(current_feet_pos.x, current_feet_pos.y - PLAYER_HEIGHT)
+        )
+        res = cls._search_path(effective_solid, shifted_walls, spike_rects, start_pt, goal_positions, g_dir)
+        total_nodes = int(res["nodes_explored"])
+        if not res["solvable"]:
+            res_idle = cls._search_path(
+                effective_solid, idle_walls, spike_rects, start_pt, goal_positions, g_dir
+            )
+            total_nodes += int(res_idle["nodes_explored"])
+            if res_idle["solvable"]:
+                res = res_idle
+
+        return {
+            "solvable": bool(res["solvable"]),
+            "path_points": list(res["path_points"]) if res["solvable"] else [],
             "nodes_explored": total_nodes,
             "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
         }
