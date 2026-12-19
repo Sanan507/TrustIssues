@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Callable
 
 import pygame
 
-from ..config import GEARS_PER_LEVEL, GLASS_ACCENT_DEFAULT, VIEWPORT_W
+from ..config import GEARS_PER_LEVEL, VIEWPORT_W
 from ..math_utils import clamp
 from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
 
@@ -21,8 +21,6 @@ class GameHUD:
     def __init__(
         self,
         game_state: GameState,
-        on_ai_toggle: Callable[[], None],
-        on_retry: Callable[[], None],
         on_pause: Callable[[], None],
     ) -> None:
         self.game_state = game_state
@@ -38,23 +36,9 @@ class GameHUD:
         self._intro_alpha: float = 1.0
         self._intro_info: dict[str, object] = {}
 
-        self.ai_btn = Button(
-            rect=pygame.Rect(VIEWPORT_W - 320, 12, 114, 34),
-            text="AI View (F3)",
-            on_click=on_ai_toggle,
-            style="glass",
-            font_size=14,
-        )
-        self.retry_btn = Button(
-            rect=pygame.Rect(VIEWPORT_W - 198, 12, 92, 34),
-            text="Retry (R)",
-            on_click=on_retry,
-            style="glass",
-            font_size=14,
-        )
         self.pause_btn = Button(
-            rect=pygame.Rect(VIEWPORT_W - 98, 12, 82, 34),
-            text="Pause",
+            rect=pygame.Rect(VIEWPORT_W - 54, 12, 38, 34),
+            text="",
             on_click=on_pause,
             style="glass",
             font_size=14,
@@ -92,16 +76,10 @@ class GameHUD:
         self._intro_active = False
 
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
-        for btn in (self.ai_btn, self.retry_btn, self.pause_btn):
-            if btn.handle_event(event, mouse_pos):
-                return True
-        return False
+        return self.pause_btn.handle_event(event, mouse_pos)
 
     def update(self, delta: float, mouse_pos: tuple[int, int], dismiss_pressed: bool) -> None:
-        self.ai_btn.text = "AI View: ON" if self.game_state.ai_debug_enabled else "AI View (F3)"
-        self.ai_btn.accent = (71, 219, 250, 242) if self.game_state.ai_debug_enabled else GLASS_ACCENT_DEFAULT
-        for btn in (self.ai_btn, self.retry_btn, self.pause_btn):
-            btn.update_hover(mouse_pos)
+        self.pause_btn.update_hover(mouse_pos)
 
         if self._feed_timer > 0.0:
             self._feed_timer = max(0.0, self._feed_timer - delta)
@@ -177,10 +155,17 @@ class GameHUD:
         dcol = (107, 240, 255) if self._dash_ready else (166, 173, 189)
         surface.blit(f_dash.render(dlbl, True, dcol), (x + 82, y + 9))
 
-        # Right buttons
+        #pause button
         f_btn = assets.get_font("display", 14)
-        for btn in (self.ai_btn, self.retry_btn, self.pause_btn):
-            btn.render(surface, f_btn)
+        self.pause_btn.render(surface, f_btn)
+        #draw grey || pause bars
+        if self.pause_btn.hovered:
+            p_col = (216, 222, 232)
+        else:
+            p_col = (168, 176, 190)
+        pcx, pcy = self.pause_btn.rect.center
+        pygame.draw.rect(surface, p_col, pygame.Rect(pcx - 5, pcy - 7, 4, 14), border_radius=1)
+        pygame.draw.rect(surface, p_col, pygame.Rect(pcx + 1, pcy - 7, 4, 14), border_radius=1)
 
         # Agent feed toast
         if self._feed_timer > 0.0 and self._feed_text:

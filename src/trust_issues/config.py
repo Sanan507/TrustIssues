@@ -12,15 +12,26 @@ ROWS = 18
 TILE_SIZE = 40.0
 
 GEARS_PER_LEVEL = 3
-TOTAL_GEARS = 15
-NUM_LEVELS = 5
+TOTAL_GEARS = 18
+NUM_LEVELS = 6
+
+#Maximum deaths and stage time for earning the final gear award on each level.
+LEVEL_GEAR_THRESHOLDS: list[tuple[int, float]] = [
+    (1, 60.0),
+    (2, 35.0),
+    (2, 40.0),
+    (1, 30.0),
+    (1, 30.0),
+    (2, 45.0),
+]
 
 LEVEL_TITLES: list[str] = [
     "1. Warm Welcome",
     "2. Helpful Friends",
     "3. Pinch & Bait",
     "4. Shifting Gauntlet",
-    "5. Topsy-Turvy Finale",
+    "5. Topsy-Turvy",
+    "6. Three-Tier Ascent",
 ]
 
 LEVEL_DATA: list[dict[str, object]] = [
@@ -62,12 +73,21 @@ LEVEL_DATA: list[dict[str, object]] = [
     },
     {
         "num": 5,
-        "name": "Topsy-Turvy Finale",
+        "name": "Topsy-Turvy",
         "subtitle": "The Vault Core",
         "speaker": "Trap Squad",
         "color": (214, 107, 245),
         "portrait": "sprites/agent_spike.png",
-        "intro": "Final chamber! Every time one of us laughs, GRAVITY FLIPS upside down!",
+        "intro": "The vault core! Every time one of us laughs, GRAVITY FLIPS upside down!",
+    },
+    {
+        "num": 6,
+        "name": "Three-Tier Ascent",
+        "subtitle": "The Stacked Vault",
+        "speaker": "Hole Agent",
+        "color": (88, 191, 156),
+        "portrait": "sprites/agent_hole.png",
+        "intro": "Final climb! Three floors, one exit at the top! Take the stairs carefully, yellow coat!",
     },
 ]
 

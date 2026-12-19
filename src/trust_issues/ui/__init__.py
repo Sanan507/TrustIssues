@@ -2,8 +2,15 @@
 
 from .debug_overlay import AIDebugOverlay
 from .hud import GameHUD
-from .screens import LevelSelectModal, PauseOverlay, StoryIntroScreen, TitleScreen, VictoryScreen
-from .shatter import ShatterTransition
+from .screens import (
+    LevelClearScreen,
+    LevelSelectModal,
+    PauseOverlay,
+    StoryIntroScreen,
+    TitleScreen,
+    VictoryScreen,
+)
+from .shatter import PortalZoomTransition, ShatterTransition
 from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
 
 __all__ = [
@@ -11,7 +18,9 @@ __all__ = [
     "Button",
     "GameHUD",
     "LevelSelectModal",
+    "LevelClearScreen",
     "PauseOverlay",
+    "PortalZoomTransition",
     "ShatterTransition",
     "StoryIntroScreen",
     "TitleScreen",

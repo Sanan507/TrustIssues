@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pygame
 
 from .assets import AssetManager
@@ -9,11 +11,14 @@ from .audio import AudioManager
 from .config import FIXED_DT, FPS, VIEWPORT_H, VIEWPORT_W
 from .director import TrapDirector
 from .game_state import GameState
+from .math_utils import Vec2
 from .storage import LocalStorage
 from .ui import (
     AIDebugOverlay,
     GameHUD,
+    LevelClearScreen,
     PauseOverlay,
+    PortalZoomTransition,
     ShatterTransition,
     StoryIntroScreen,
     TitleScreen,
@@ -49,8 +54,9 @@ class TrustIssuesApp:
         self.audio = AudioManager(headless=headless)
         self.game_state = GameState(storage=storage, audio=self.audio)
         self.shatter = ShatterTransition(audio=self.audio)
+        self.zoom_transition = PortalZoomTransition(audio=self.audio)
 
-        self.mode: str = "title"  # "title" | "story" | "play" | "victory"
+        self.mode: str = "title"  # "title" | "story" | "play" | "level_clear" | "victory"
         self.paused: bool = False
         self.running: bool = True
 
@@ -76,6 +82,7 @@ class TrustIssuesApp:
             on_continue=self._continue_run,
             on_select_level=self._start_level_from_select,
             on_story=self._open_story_from_title,
+            on_exit=self._quit_game,
         )
         self.story_screen = StoryIntroScreen(
             self.game_state,
@@ -87,6 +94,13 @@ class TrustIssuesApp:
             self.audio,
             on_play_again=lambda: self._start_new_run(play_story=False),
             on_select_level=self._start_level_from_select,
+            on_main_menu=self.go_to_title,
+        )
+        self.level_clear_screen = LevelClearScreen(
+            self.game_state,
+            self.audio,
+            on_next=self._next_level,
+            on_replay=self._replay_stage,
             on_main_menu=self.go_to_title,
         )
 
@@ -112,13 +126,16 @@ class TrustIssuesApp:
         self.mode = "title"
         self.title_screen.refresh()
 
+    def _quit_game(self) -> None:
+        self.running = False
+
     def _start_new_run(self, play_story: bool = True) -> None:
         self.game_state.prepare_new_run(play_story=play_story)
         if play_story:
             self.mode = "story"
             self.story_screen.show_beat(0)
         else:
-            self.load_level(1, use_shatter=False)
+            self.load_level(1, use_shatter=False, use_zoom_out=True)
 
     def _continue_run(self) -> None:
         dest, lvl = self.game_state.prepare_continue_run()
@@ -126,7 +143,7 @@ class TrustIssuesApp:
             self.mode = "story"
             self.story_screen.show_beat(0)
         else:
-            self.load_level(lvl, use_shatter=False)
+            self.load_level(lvl, use_shatter=False, use_zoom_out=True)
 
     def _open_story_from_title(self) -> None:
         self.game_state.is_running_timer = False
@@ -140,22 +157,32 @@ class TrustIssuesApp:
         else:
             self.game_state.is_running_timer = True
             self.game_state.stage_intro_pending = True
-            self.load_level(1, use_shatter=False)
+            self.load_level(1, use_shatter=False, use_zoom_out=True)
 
     def _start_level_from_select(self, lvl: int) -> None:
         target = self.game_state.prepare_level_from_select(lvl)
-        self.load_level(target, use_shatter=False)
+        self.load_level(target, use_shatter=False, use_zoom_out=True)
 
     def _restart_stage(self) -> None:
-        if self.game_state.is_transitioning or self.director is None:
+        self._replay_stage()
+
+    def _replay_stage(self) -> None:
+        if self.game_state.is_transitioning:
             return
         self.paused = False
         self.pause_overlay.visible = False
         self.game_state.clear_temp_gears()
-        self.game_state.level_elapsed_time = 0.0
-        self.game_state.stage_intro_pending = False
-        self.game_state.record_death()
-        self.load_level(self.game_state.current_level, use_shatter=False)
+        self.game_state.deaths = 0
+        self.game_state.elapsed_time = 0.0
+        self.load_level(
+            self.game_state.current_level,
+            use_shatter=False,
+            reset_level_stats=True,
+            use_zoom_out=True,
+        )
+
+    def _next_level(self) -> None:
+        self.load_level(self.game_state.current_level + 1, use_shatter=False, use_zoom_out=True)
 
     def _resume_play(self) -> None:
         self.paused = False
@@ -181,27 +208,45 @@ class TrustIssuesApp:
             self.audio.play_sfx("rewind", 0.04)
             self.director.plan_collective_ambush(False)
 
-    def load_level(self, lvl: int, use_shatter: bool = True) -> None:
+    def load_level(
+        self,
+        lvl: int,
+        use_shatter: bool = True,
+        reset_level_stats: bool = True,
+        use_zoom_out: bool = False,
+    ) -> None:
         def _swap() -> pygame.Surface:
             self.paused = False
             self.pause_overlay.visible = False
-            self.game_state.begin_level(lvl)
+            self.game_state.begin_level(lvl, reset_level_stats=reset_level_stats)
             self.game_state.stage_intro_pending = True
             if self.hud is not None:
                 self.hud.cleanup()
             self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets)
+            self.director.on_respawn = self._respawn_with_shatter
             self.director.on_level_cleared.append(self._on_stage_cleared)
             self.hud = GameHUD(
                 self.game_state,
-                on_ai_toggle=self._toggle_ai_debug,
-                on_retry=self._restart_stage,
                 on_pause=self._open_pause,
             )
             self.mode = "play"
-            self.render_to_canvas()
+            self.render_to_canvas(include_shatter=False)
             return self.canvas.copy()
 
-        if use_shatter and not self.headless:
+        if use_zoom_out and not self.headless:
+            new_surf = _swap()
+            self.game_state.is_transitioning = True
+            focus = (
+                self.director.player.spawn_position
+                if self.director is not None
+                else Vec2(VIEWPORT_W * 0.5, VIEWPORT_H * 0.5)
+            )
+            self.zoom_transition.start_zoom_out(
+                new_surf,
+                focus,
+                on_done=lambda: setattr(self.game_state, "is_transitioning", False),
+            )
+        elif use_shatter and not self.headless:
             self.game_state.is_transitioning = True
             self.render_to_canvas()
             old_surf = self.canvas.copy()
@@ -213,12 +258,65 @@ class TrustIssuesApp:
         else:
             _swap()
 
+    def _respawn_with_shatter(self, respawn: Callable[[], None]) -> None:
+        if self.headless or self.director is None:
+            respawn()
+            return
+
+        was_sfx_muted = self.audio.sfx_muted
+        self.audio.stop_sfx()
+        self.game_state.is_transitioning = True
+        self.render_to_canvas()
+        old_surf = self.canvas.copy()
+
+        def _finish_respawn() -> pygame.Surface:
+            respawn()
+            self.render_to_canvas(include_shatter=False)
+            return self.canvas.copy()
+
+        def _finish_transition() -> None:
+            self.audio.set_sfx_muted(was_sfx_muted)
+            self.game_state.is_transitioning = False
+
+        self.shatter.start(
+            old_surf,
+            on_swap=_finish_respawn,
+            on_done=_finish_transition,
+        )
+        self.audio.set_sfx_muted(True)
+
     def _on_stage_cleared(self) -> None:
         if self.game_state.is_transitioning:
             return
+        portal_pos = (
+            self.director.last_cleared_portal_pos
+            if self.director is not None and self.director.last_cleared_portal_pos is not None
+            else Vec2(VIEWPORT_W * 0.5, VIEWPORT_H * 0.5)
+        )
         outcome = self.game_state.complete_current_level()
         if outcome == "next_level":
-            self.load_level(self.game_state.current_level + 1, use_shatter=True)
+            def _to_level_clear() -> pygame.Surface:
+                if self.hud is not None:
+                    self.hud.cleanup()
+                    self.hud = None
+                self.director = None
+                self.mode = "level_clear"
+                self.level_clear_screen.start_stats_animation()
+                self.render_to_canvas(include_shatter=False)
+                return self.canvas.copy()
+
+            if self.headless:
+                _to_level_clear()
+            else:
+                self.game_state.is_transitioning = True
+                self.render_to_canvas(include_shatter=False)
+                old_surf = self.canvas.copy()
+                self.zoom_transition.start_zoom_in(
+                    old_surf,
+                    portal_pos,
+                    on_swap=_to_level_clear,
+                    on_done=lambda: setattr(self.game_state, "is_transitioning", False),
+                )
         else:
 
             def _to_victory() -> pygame.Surface:
@@ -227,17 +325,19 @@ class TrustIssuesApp:
                     self.hud = None
                 self.director = None
                 self.mode = "victory"
-                self.render_to_canvas()
+                self.victory_screen.start_stats_animation()
+                self.render_to_canvas(include_shatter=False)
                 return self.canvas.copy()
 
             if self.headless:
                 _to_victory()
             else:
                 self.game_state.is_transitioning = True
-                self.render_to_canvas()
+                self.render_to_canvas(include_shatter=False)
                 old_surf = self.canvas.copy()
-                self.shatter.start(
+                self.zoom_transition.start_zoom_in(
                     old_surf,
+                    portal_pos,
                     on_swap=_to_victory,
                     on_done=lambda: setattr(self.game_state, "is_transitioning", False),
                 )
@@ -279,24 +379,29 @@ class TrustIssuesApp:
             self.story_screen.handle_event(event, mpos)
         elif self.mode == "victory":
             self.victory_screen.handle_event(event, mpos)
+        elif self.mode == "level_clear":
+            self.level_clear_screen.handle_event(event, mpos)
         elif self.mode == "play":
+            kb = self.game_state.key_bindings
+            ai_keys = (kb["ai_debug"], pygame.K_TAB) if kb["ai_debug"] == pygame.K_F3 else (kb["ai_debug"],)
+            pause_keys = (kb["pause"], pygame.K_p) if kb["pause"] == pygame.K_ESCAPE else (kb["pause"],)
             if event.type == pygame.KEYDOWN:
-                if event.key in (pygame.K_F3, pygame.K_TAB) and not self.game_state.is_transitioning:
+                if event.key in ai_keys and not self.game_state.is_transitioning:
                     self._toggle_ai_debug()
                     return
-                if event.key in (pygame.K_ESCAPE, pygame.K_p) and not self.game_state.is_transitioning:
-                    if self.pause_overlay.level_select.visible:
-                        self.pause_overlay.level_select.visible = False
+                if event.key in pause_keys and not self.game_state.is_transitioning:
+                    if self.paused and self.pause_overlay.settings_modal.is_open:
+                        self.pause_overlay.handle_event(event, mpos)
                     elif self.paused:
                         self._resume_play()
                     else:
                         self._open_pause()
                     return
                 if not self.paused and not self.game_state.is_transitioning:
-                    if event.key == pygame.K_b:
+                    if event.key == kb["bot_toggle"]:
                         self._toggle_bot()
                         return
-                    if event.key == pygame.K_r:
+                    if event.key == kb["retry"]:
                         self._restart_stage()
                         return
 
@@ -311,29 +416,41 @@ class TrustIssuesApp:
     def step(self, dt: float) -> None:
         mpos = self._window_to_canvas(pygame.mouse.get_pos()) if not self.headless else (0, 0)
         self.shatter.update(dt)
+        self.zoom_transition.update(dt)
 
         if self.mode == "title":
             self.title_screen.update(dt, mpos)
         elif self.mode == "story":
             self.story_screen.update(dt, mpos)
         elif self.mode == "victory":
-            self.victory_screen.update(mpos)
+            self.victory_screen.update(mpos, dt)
+        elif self.mode == "level_clear":
+            self.level_clear_screen.update(mpos, dt)
         elif self.mode == "play":
             self.game_state.tick_timer(dt, self.paused)
             if self.paused:
-                self.pause_overlay.update(mpos)
+                self.pause_overlay.update(mpos, dt)
                 return
 
             keys = pygame.key.get_pressed() if not self.headless else ()
             if keys:
+                #read player movement and action keys from saved key bindings
+                kb = self.game_state.key_bindings
                 move = 0.0
-                if keys[pygame.K_a] or keys[pygame.K_LEFT]:
+                if keys[kb["move_left"]] or (kb["move_left"] == pygame.K_a and keys[pygame.K_LEFT]):
                     move -= 1.0
-                if keys[pygame.K_d] or keys[pygame.K_RIGHT]:
+                if keys[kb["move_right"]] or (kb["move_right"] == pygame.K_d and keys[pygame.K_RIGHT]):
                     move += 1.0
-                jump_held = bool(keys[pygame.K_SPACE] or keys[pygame.K_w] or keys[pygame.K_UP])
+                jump_held = bool(
+                    keys[kb["jump"]]
+                    or (kb["jump"] == pygame.K_SPACE and (keys[pygame.K_w] or keys[pygame.K_UP]))
+                )
                 dash_held = bool(
-                    keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT] or keys[pygame.K_k] or keys[pygame.K_x]
+                    keys[kb["dash"]]
+                    or (
+                        kb["dash"] == pygame.K_LSHIFT
+                        and (keys[pygame.K_RSHIFT] or keys[pygame.K_k] or keys[pygame.K_x])
+                    )
                 )
             else:
                 move = 0.0
@@ -346,7 +463,7 @@ class TrustIssuesApp:
             self._prev_jump_held = jump_held
             self._prev_dash_held = dash_held
 
-            if self.director is not None and not self.shatter.active:
+            if self.director is not None and not self.shatter.active and not self.zoom_transition.active:
                 self.director.step(dt, move, jump_just_pressed, jump_just_released, dash_just_pressed)
 
             if self.hud is not None:
@@ -354,7 +471,7 @@ class TrustIssuesApp:
                 self.hud.update(dt, mpos, dismiss)
             self.debug_overlay.update(mpos)
 
-    def render_to_canvas(self) -> pygame.Surface:
+    def render_to_canvas(self, include_shatter: bool = True) -> pygame.Surface:
         self.canvas.fill((20, 25, 36))
         if self.mode == "title":
             self.title_screen.render(self.canvas, self.assets)
@@ -362,6 +479,8 @@ class TrustIssuesApp:
             self.story_screen.render(self.canvas, self.assets)
         elif self.mode == "victory":
             self.victory_screen.render(self.canvas, self.assets)
+        elif self.mode == "level_clear":
+            self.level_clear_screen.render(self.canvas, self.assets)
         elif self.mode == "play" and self.director is not None:
             self.director.render(self.canvas)
             self.debug_overlay.render_world_vectors(self.canvas, self.director)
@@ -371,8 +490,10 @@ class TrustIssuesApp:
             if self.paused:
                 self.pause_overlay.render(self.canvas, self.assets)
 
-        if self.shatter.active:
+        if include_shatter and self.shatter.active:
             self.shatter.render(self.canvas)
+        if include_shatter and self.zoom_transition.active:
+            self.zoom_transition.render(self.canvas)
         return self.canvas
 
     def present(self) -> None:

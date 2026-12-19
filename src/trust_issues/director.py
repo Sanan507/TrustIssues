@@ -24,7 +24,7 @@ from .entities import (
     TrapWall,
 )
 from .level_loader import load_level_data
-from .math_utils import RectF, Vec2, clamp, lerpf
+from .math_utils import RectF, Vec2, clamp, clampi, lerpf
 
 if TYPE_CHECKING:
     from .assets import AssetManager
@@ -72,7 +72,9 @@ class TrapDirector:
 
         self.exit_portals: list[ExitPortal] = []
         self._goal_positions: list[Vec2] = []
+        self.last_cleared_portal_pos: Vec2 | None = None
         self.on_level_cleared: list[Callable[[], None]] = []
+        self.on_respawn: Callable[[Callable[[], None]], None] | None = None
         for p in data.get("portals", []):
             pos = Vec2(float(p["pos"][0]), float(p["pos"][1]))
             dodge_off = Vec2(float(p["dodge_offset"][0]), float(p["dodge_offset"][1]))
@@ -246,24 +248,119 @@ class TrapDirector:
         self._prev_wall_cols: list[int] = []
         self._prev_spike_cols: list[int] = []
         self._agent_assigned_traps: dict[AgentType, list[Any]] = {}
+        self._stair_support_y: dict[int, float] = {}
+        self._arena_candidates: dict[str, list[dict[str, Any]]] = {"holes": [], "walls": [], "spikes": []}
+        self._dyn_floor_plans: dict[int, dict[str, Any]] = {}
+        self._dyn_wall_plans: dict[int, dict[str, Any]] = {}
+        self._dyn_spike_plans: dict[int, dict[str, Any]] = {}
+        self._relocate_timer: float = 0.0
+        self._baked_arena_surf: pygame.Surface | None = None
+        self._baked_arena_dirty: bool = True
+        self._shake_scratch_surf: pygame.Surface | None = None
         self._pending_timers: list[list[Any]] = []
 
         self.plan_collective_ambush(False)
         self.on_bot_player_toggled(self.game_state.bot_player_enabled)
 
+    def _get_level_intensity(self) -> dict[str, float | int]:
+        # scale trap counts, trigger range, telegraph speed, and platform/stair tempo by stage
+        table: dict[int, dict[str, float | int]] = {
+            1: {
+                "holes": 2,
+                "walls": 2,
+                "spikes": 3,
+                "range_mult": 1.00,
+                "telegraph_mult": 1.00,
+                "speed_mult": 1.00,
+                "stair_cooldown": 1.65,
+                "relocate_cooldown": 2.40,
+                "relocate_far_dist": 340.0,
+                "relocate_min_ahead": 135.0,
+                "relocate_max_ahead": 290.0,
+            },
+            2: {
+                "holes": 2,
+                "walls": 2,
+                "spikes": 4,
+                "range_mult": 1.07,
+                "telegraph_mult": 0.90,
+                "speed_mult": 1.08,
+                "stair_cooldown": 1.40,
+                "relocate_cooldown": 1.95,
+                "relocate_far_dist": 310.0,
+                "relocate_min_ahead": 120.0,
+                "relocate_max_ahead": 270.0,
+            },
+            3: {
+                "holes": 3,
+                "walls": 3,
+                "spikes": 4,
+                "range_mult": 1.14,
+                "telegraph_mult": 0.82,
+                "speed_mult": 1.16,
+                "stair_cooldown": 1.18,
+                "relocate_cooldown": 1.55,
+                "relocate_far_dist": 285.0,
+                "relocate_min_ahead": 110.0,
+                "relocate_max_ahead": 250.0,
+            },
+            4: {
+                "holes": 3,
+                "walls": 3,
+                "spikes": 5,
+                "range_mult": 1.22,
+                "telegraph_mult": 0.74,
+                "speed_mult": 1.24,
+                "stair_cooldown": 0.98,
+                "relocate_cooldown": 1.25,
+                "relocate_far_dist": 260.0,
+                "relocate_min_ahead": 100.0,
+                "relocate_max_ahead": 230.0,
+            },
+            5: {
+                "holes": 4,
+                "walls": 4,
+                "spikes": 6,
+                "range_mult": 1.26,
+                "telegraph_mult": 0.71,
+                "speed_mult": 1.28,
+                "stair_cooldown": 0.90,
+                "relocate_cooldown": 1.10,
+                "relocate_far_dist": 250.0,
+                "relocate_min_ahead": 96.0,
+                "relocate_max_ahead": 220.0,
+            },
+            6: {
+                "holes": 5,
+                "walls": 4,
+                "spikes": 6,
+                "range_mult": 1.30,
+                "telegraph_mult": 0.68,
+                "speed_mult": 1.32,
+                "stair_cooldown": 0.82,
+                "relocate_cooldown": 0.98,
+                "relocate_far_dist": 235.0,
+                "relocate_min_ahead": 92.0,
+                "relocate_max_ahead": 215.0,
+            },
+        }
+        lvl = clampi(self.level_number, 1, 6)
+        return table[lvl]
+
     def _ensure_trap_pools(self) -> None:
-        while len(self._scene_dyn_floors) + len(self._pool_floors) < 2:
+        intensity = self._get_level_intensity()
+        while len(self._scene_dyn_floors) + len(self._pool_floors) < int(intensity["holes"]):
             fl = TrapFloor(audio=self.audio)
             fl.on_step_triggered.append(self._on_floor_step_triggered)
             self._pool_floors.append(fl)
             self.floors.append(fl)
 
-        while len(self._scene_dyn_walls) + len(self._pool_walls) < 2:
+        while len(self._scene_dyn_walls) + len(self._pool_walls) < int(intensity["walls"]):
             wl = TrapWall(audio=self.audio)
             self._pool_walls.append(wl)
             self.walls.append(wl)
 
-        while len(self._scene_dyn_spikes) + len(self._pool_spikes) < 3:
+        while len(self._scene_dyn_spikes) + len(self._pool_spikes) < int(intensity["spikes"]):
             sp = TrapSpike(audio=self.audio)
             self._pool_spikes.append(sp)
             self.spikes.append(sp)
@@ -309,6 +406,7 @@ class TrapDirector:
     # ------------------------------------------------------------------
     def plan_collective_ambush(self, from_respawn: bool) -> None:
         self._live_solid_cells = set(self._base_solid_cells)
+        self._baked_arena_dirty = True
 
         strategies = ["Vault-Into-Spike", "Pit-Bait Ambush", "Crossfire Pinch", "Split-Zone Trap"]
         prev_sig = str(self.game_state.last_plan_signatures.get(self.level_number, ""))
@@ -325,6 +423,7 @@ class TrapDirector:
 
         spawn_pos = self.player.spawn_position
         candidates = self._scan_arena_candidates(spawn_pos)
+        self._arena_candidates = candidates
 
         plan_holes: list[dict[str, Any]] = []
         for bf in self._button_floors:
@@ -381,16 +480,17 @@ class TrapDirector:
         hole_focus = Vec2(0.0, 0.0)
         wall_focus = Vec2(0.0, 0.0)
 
-        # Round 1: HoleAgent
-        hole_target_count = min(2, len(self._get_all_dyn_floors()))
+        # Round 1: HoleAgent (start with 1 hole near spawn; pool unlocks more dynamically)
+        hole_target_count = min(1, len(self._get_all_dyn_floors()))
         hole_cands = [dict(c) for c in candidates["holes"]]
         self.rng.shuffle(hole_cands)
         self._sort_hole_candidates(hole_cands, hole_picks)
+        hole_cands.sort(key=lambda c: 0 if c["pos"].distance_to(spawn_pos) <= 520.0 else 1)
         hole_attempts = 0
         for h_cand in hole_cands:
-            if len(hole_picks) >= hole_target_count or hole_attempts >= 20:
+            if len(hole_picks) >= hole_target_count or hole_attempts >= 28:
                 break
-            if self._overlaps_any_hole(h_cand, plan_holes):
+            if self._hole_overlaps_invalid(h_cand, plan_holes, plan_walls, plan_spikes):
                 continue
             if hole_picks and abs(h_cand["pos"].x - hole_picks[0]["pos"].x) < 160.0:
                 continue
@@ -414,16 +514,17 @@ class TrapDirector:
                 plan_holes.pop()
                 rejected_count += 1
 
-        # Round 2: WallAgent
-        wall_target_count = min(2, len(self._get_all_dyn_walls()))
+        # Round 2: WallAgent (start with 1 wall near spawn; pool unlocks more dynamically)
+        wall_target_count = min(1, len(self._get_all_dyn_walls()))
         wall_cands = [dict(c) for c in candidates["walls"]]
         self.rng.shuffle(wall_cands)
         self._sort_wall_candidates(wall_cands, hole_focus, wall_picks, chosen_strat)
+        wall_cands.sort(key=lambda c: 0 if c["pos"].distance_to(spawn_pos) <= 520.0 else 1)
         wall_attempts = 0
         for w_cand in wall_cands:
-            if len(wall_picks) >= wall_target_count or wall_attempts >= 22:
+            if len(wall_picks) >= wall_target_count or wall_attempts >= 28:
                 break
-            if self._wall_overlaps_holes_or_walls(w_cand, plan_holes, plan_walls):
+            if self._wall_overlaps_holes_or_walls(w_cand, plan_holes, plan_walls, plan_spikes):
                 continue
             if wall_picks and abs(w_cand["pos"].x - wall_picks[0]["pos"].x) < 200.0:
                 continue
@@ -458,15 +559,17 @@ class TrapDirector:
                 plan_walls.pop()
                 rejected_count += 1
 
-        # Round 3: SpikeAgent
-        spike_target_count = min(3, len(self._get_all_dyn_spikes()))
+        # Round 3: SpikeAgent (start with 1-2 spikes near spawn; pool unlocks more dynamically)
+        init_spikes = 1 if self.level_number <= 1 else 2
+        spike_target_count = min(init_spikes, len(self._get_all_dyn_spikes()))
         spike_cands = [dict(c) for c in candidates["spikes"]]
         self.rng.shuffle(spike_cands)
         for s_idx in range(spike_target_count):
             self._sort_spike_candidates(spike_cands, hole_focus, wall_focus, spike_picks, chosen_strat, s_idx)
+            spike_cands.sort(key=lambda c: 0 if c["pos"].distance_to(spawn_pos) <= 520.0 else 1)
             spike_attempts = 0
             for s_cand in spike_cands:
-                if spike_attempts >= 18:
+                if spike_attempts >= 22:
                     break
                 if self._spike_overlaps_invalid(s_cand, plan_holes, plan_walls, plan_spikes):
                     continue
@@ -533,12 +636,18 @@ class TrapDirector:
         self._coord_vetoed += rejected_count
         self._coord_approved += len(hole_picks) + len(wall_picks) + len(spike_picks)
 
+        intensity = self._get_level_intensity()
+        lvl_range_mult = float(intensity["range_mult"])
+        lvl_tel_mult = float(intensity["telegraph_mult"])
+
         # 1. Floors & carved solid tiles
         dyn_floors = self._get_all_dyn_floors()
         self._prev_hole_cols.clear()
+        self._dyn_floor_plans.clear()
         for i, fl in enumerate(dyn_floors):
             if i < len(hole_picks):
                 h = hole_picks[i]
+                self._dyn_floor_plans[id(fl)] = h
                 fl.visible = True
                 depth = 1
                 if h.get("carve", False):
@@ -559,8 +668,8 @@ class TrapDirector:
                     int(h["width"]),
                     str(h["group_id"]),
                     str(h["role"]),
-                    95.0,
-                    0.27,
+                    95.0 * lvl_range_mult,
+                    clamp(0.27 * lvl_tel_mult, 0.16, 0.30),
                     step_trig,
                     depth,
                 )
@@ -569,14 +678,16 @@ class TrapDirector:
                 fl.visible = False
                 fl.configure_and_reset(Vec2(-400.0, -400.0), 1, "unused", "decoy", 0.0, 0.3, False, 1)
 
-        # 2. Walls (modulated by GA genome)
+        # 2. Walls (modulated by GA genome + level intensity)
         dyn_walls = self._get_all_dyn_walls()
         self._prev_wall_cols.clear()
+        self._dyn_wall_plans.clear()
         ga_range_mult = float(self._active_wall_genome.get("range_mult", 1.0))
         ga_tel_scale = float(self._active_wall_genome.get("telegraph_scale", 1.0))
         for i, wl in enumerate(dyn_walls):
             if i < len(wall_picks):
                 w = wall_picks[i]
+                self._dyn_wall_plans[id(wl)] = w
                 wl.visible = True
                 wl.configure_and_reset(
                     w["pos"],
@@ -585,8 +696,8 @@ class TrapDirector:
                     int(w["h_tiles"]),
                     str(w["group_id"]),
                     str(w["role"]),
-                    clamp(float(w["trigger_range"]) * ga_range_mult, 105.0, 210.0),
-                    clamp(float(w["telegraph"]) * ga_tel_scale, 0.22, 0.34),
+                    clamp(float(w["trigger_range"]) * ga_range_mult * lvl_range_mult, 105.0, 260.0),
+                    clamp(float(w["telegraph"]) * ga_tel_scale * lvl_tel_mult, 0.15, 0.34),
                     0.0,
                 )
                 self._prev_wall_cols.append(int(w["col"]))
@@ -596,14 +707,16 @@ class TrapDirector:
                     Vec2(-400.0, -400.0), Vec2(0.0, 0.0), 1, 1, "unused", "decoy", 0.0, 0.3, 0.0
                 )
 
-        # 3. Spikes (modulated by Thompson Sampling arm)
+        # 3. Spikes (modulated by Thompson Sampling arm + level intensity)
         dyn_spikes = self._get_all_dyn_spikes()
         self._prev_spike_cols.clear()
+        self._dyn_spike_plans.clear()
         ts_range_mult = float(self._active_spike_arm.get("range_mult", 1.0))
         ts_tel_mult = float(self._active_spike_arm.get("telegraph_mult", 1.0))
         for i, sp in enumerate(dyn_spikes):
             if i < len(spike_picks):
                 s = spike_picks[i]
+                self._dyn_spike_plans[id(sp)] = s
                 sp.visible = True
                 sp.configure_and_reset(
                     s["pos"],
@@ -611,8 +724,8 @@ class TrapDirector:
                     int(s["span"]),
                     str(s["group_id"]),
                     str(s["role"]),
-                    clamp(float(s["trigger_range"]) * ts_range_mult, 92.0, 175.0),
-                    clamp(float(s.get("telegraph", 0.28)) * ts_tel_mult, 0.22, 0.34),
+                    clamp(float(s["trigger_range"]) * ts_range_mult * lvl_range_mult, 92.0, 225.0),
+                    clamp(float(s.get("telegraph", 0.28)) * ts_tel_mult * lvl_tel_mult, 0.15, 0.34),
                     False,
                 )
                 self._prev_spike_cols.append(int(s["col"]))
@@ -668,76 +781,592 @@ class TrapDirector:
             accent = (214, 107, 245) if self.gravity_on_laugh else (242, 107, 87)
             self.game_state.post_agent_feed("Trap Squad", msg, accent)
 
+    def _rect_hits_base_solids(self, box: RectF) -> bool:
+        c0 = clampi(int(math.floor(box.x / TILE_SIZE)), 0, COLS - 1)
+        c1 = clampi(int(math.floor((box.x + box.w - 0.1) / TILE_SIZE)), 0, COLS - 1)
+        r0 = clampi(int(math.floor(box.y / TILE_SIZE)), 0, ROWS - 1)
+        r1 = clampi(int(math.floor((box.y + box.h - 0.1) / TILE_SIZE)), 0, ROWS - 1)
+        for r in range(r0, r1 + 1):
+            for c in range(c0, c1 + 1):
+                if (c, r) in self._base_solid_cells:
+                    return True
+        return False
+
+    def _get_base_surfaces(self) -> list[dict[str, Any]]:
+        # build solid set excluding collapsing holes so supports stay reliable
+        safe_solid = LevelSolvabilityChecker._build_effective_solid(
+            self._base_solid_cells, self._active_plan_holes
+        )
+        blocked_rects: list[RectF] = []
+        for s in self._active_plan_spikes:
+            blocked_rects.append(s["rect"])
+        for w in self._active_plan_walls:
+            blocked_rects.append(w["rect_idle"])
+
+        surfaces: list[dict[str, Any]] = []
+        for r in range(2, ROWS - 1):
+            c = 1
+            while c <= COLS - 2:
+                standable = (
+                    (c, r) in safe_solid
+                    and (c, r - 1) not in self._base_solid_cells
+                    and (c, r - 2) not in self._base_solid_cells
+                )
+                if standable:
+                    tile_feet_box = RectF(float(c) * TILE_SIZE + 8.0, float(r) * TILE_SIZE - 26.0, 24.0, 26.0)
+                    for br in blocked_rects:
+                        if br.intersects(tile_feet_box):
+                            standable = False
+                            break
+                if not standable:
+                    c += 1
+                    continue
+                c_start = c
+                while c <= COLS - 2:
+                    ok = (
+                        (c, r) in safe_solid
+                        and (c, r - 1) not in self._base_solid_cells
+                        and (c, r - 2) not in self._base_solid_cells
+                    )
+                    if ok:
+                        tile_feet_box = RectF(
+                            float(c) * TILE_SIZE + 8.0, float(r) * TILE_SIZE - 26.0, 24.0, 26.0
+                        )
+                        for br in blocked_rects:
+                            if br.intersects(tile_feet_box):
+                                ok = False
+                                break
+                    if not ok:
+                        break
+                    c += 1
+                surfaces.append(
+                    {
+                        "lx": float(c_start) * TILE_SIZE,
+                        "rx": float(c) * TILE_SIZE,
+                        "y": float(r) * TILE_SIZE,
+                        "is_base": True,
+                    }
+                )
+        # include idle dynamic wall tops since players can jump onto them
+        for w in self._active_plan_walls:
+            wr: RectF = w["rect_idle"]
+            head_box = RectF(wr.x + 2.0, wr.y - 48.0, wr.w - 4.0, 46.0)
+            if wr.y >= 120.0 and not self._rect_hits_base_solids(head_box):
+                surfaces.append({"lx": wr.x, "rx": wr.right, "y": wr.y, "is_base": False})
+        return surfaces
+
+    def _can_jump_between(self, src: dict[str, Any], dst: dict[str, Any]) -> bool:
+        climb = float(src["y"]) - float(dst["y"])
+        if climb > 102.0:
+            return False
+
+        slx = float(src["lx"])
+        srx = float(src["rx"])
+        dlx = float(dst["lx"])
+        drx = float(dst["rx"])
+        dx = max(0.0, max(dlx - srx, slx - drx))
+        max_gap = 165.0 if climb > 16.0 else 215.0
+        if dx > max_gap:
+            return False
+
+        # make sure the player can step out from under a higher ledge before jumping up
+        if climb > 16.0 and dx == 0.0:
+            left_exposed = (dlx - 14.0) - slx
+            right_exposed = srx - (drx + 14.0)
+            if left_exposed < 22.0 and right_exposed < 22.0:
+                return False
+
+        # check no solid wall/ceiling blocks the upper arc between closest points
+        src_x = clamp((dlx + drx) * 0.5, slx + 10.0, max(slx + 10.0, srx - 10.0))
+        dst_x = clamp(src_x, dlx + 10.0, max(dlx + 10.0, drx - 10.0))
+        mid_x = (src_x + dst_x) * 0.5
+        arc_top = min(float(src["y"]), float(dst["y"])) - 38.0
+        arc_bot = min(float(src["y"]), float(dst["y"])) - 12.0
+        if abs(dst_x - src_x) > 12.0 and arc_bot > arc_top:
+            mid_probe = RectF(mid_x - 8.0, arc_top, 16.0, arc_bot - arc_top)
+            if self._rect_hits_base_solids(mid_probe):
+                return False
+        return True
+
+    def _compute_reachable_surfaces(
+        self, surfaces: list[dict[str, Any]], spawn_pos: Vec2
+    ) -> list[bool]:
+        n = len(surfaces)
+        reachable = [False] * n
+        queue: list[int] = []
+
+        best_start = -1
+        best_dist = 1e9
+        for i, s in enumerate(surfaces):
+            if not s["is_base"]:
+                continue
+            cx = clamp(spawn_pos.x, float(s["lx"]), float(s["rx"]))
+            d = abs(cx - spawn_pos.x) + abs(float(s["y"]) - spawn_pos.y) * 2.0
+            if abs(float(s["y"]) - spawn_pos.y) <= 20.0 and d < best_dist:
+                best_dist = d
+                best_start = i
+
+        if best_start >= 0:
+            reachable[best_start] = True
+            queue.append(best_start)
+
+        head = 0
+        while head < len(queue):
+            cur = queue[head]
+            head += 1
+            for nxt in range(n):
+                if not reachable[nxt] and self._can_jump_between(surfaces[cur], surfaces[nxt]):
+                    reachable[nxt] = True
+                    queue.append(nxt)
+        return reachable
+
+    def _is_gear_reachable_from_surface(self, gear_pos: Vec2, surf: dict[str, Any]) -> bool:
+        sy = float(surf["y"])
+        slx = float(surf["lx"])
+        srx = float(surf["rx"])
+        dy = sy - gear_pos.y
+        if dy < -28.0 or dy > 135.0:
+            return False
+        dx = max(0.0, max(slx - gear_pos.x, gear_pos.x - srx))
+        if dx > 115.0:
+            return False
+        near_x = clamp(gear_pos.x, slx + 6.0, max(slx + 6.0, srx - 6.0))
+        mid_x = (near_x + gear_pos.x) * 0.5
+        mid_y = (sy - 20.0 + gear_pos.y) * 0.5
+        if self._rect_hits_base_solids(RectF(mid_x - 6.0, mid_y - 6.0, 12.0, 12.0)):
+            return False
+        return True
+
+    def _compute_gear_reachability(
+        self, surfaces: list[dict[str, Any]], reachable: list[bool]
+    ) -> list[bool]:
+        out: list[bool] = []
+        for gear in self.golden_gears:
+            ok = False
+            for i, s in enumerate(surfaces):
+                if reachable[i] and self._is_gear_reachable_from_surface(gear.position, s):
+                    ok = True
+                    break
+            out.append(ok)
+        return out
+
+    def _is_rect_clear_for_dynamic(
+        self,
+        rect: RectF,
+        below_clear: float,
+        placed_rects: list[RectF],
+    ) -> bool:
+        if rect.left < 60.0 or rect.right > 1220.0 or rect.top < 110.0 or rect.bottom > 600.0:
+            return False
+
+        # side & body clearance so player can always jump around the platform/stair
+        side_box = RectF(rect.x - 20.0, rect.y - 10.0, rect.w + 40.0, rect.h + 20.0)
+        if self._rect_hits_base_solids(side_box):
+            return False
+
+        # headroom above so player can stand and jump off cleanly
+        above_box = RectF(rect.x - 4.0, rect.y - 56.0, rect.w + 8.0, 56.0)
+        if self._rect_hits_base_solids(above_box):
+            return False
+
+        # clearance underneath so player can walk/run under without getting blocked
+        below_box = RectF(rect.x - 4.0, rect.bottom, rect.w + 8.0, below_clear)
+        if self._rect_hits_base_solids(below_box):
+            return False
+
+        # keep clear of dynamic walls (idle and shifted) and spikes
+        for w in self._active_plan_walls:
+            for wr in (w["rect_idle"], w["rect_shifted"]):
+                padded_w = RectF(wr.x - 22.0, wr.y - 50.0, wr.w + 44.0, wr.h + 100.0)
+                if rect.intersects(padded_w):
+                    return False
+
+        for s in self._active_plan_spikes:
+            sr = s["rect"]
+            padded_s = RectF(sr.x - 18.0, sr.y - 48.0, sr.w + 36.0, sr.h + 96.0)
+            if rect.intersects(padded_s):
+                return False
+
+        # keep clear of spawn, exit portals, and helper npcs
+        sp = self.player.spawn_position
+        if rect.intersects(RectF(sp.x - 64.0, sp.y - 115.0, 128.0, 125.0)):
+            return False
+
+        for gp in self._goal_positions:
+            if rect.intersects(RectF(gp.x - 48.0, gp.y - 84.0, 96.0, 96.0)):
+                return False
+
+        for npc in self.helper_npcs:
+            np_pos = npc.position
+            if rect.intersects(RectF(np_pos.x - 48.0, np_pos.y - 72.0, 96.0, 84.0)):
+                return False
+
+        # never sit on top of a gear or right above it blocking an upward jump
+        for gear in self.golden_gears:
+            gp = gear.position
+            if rect.intersects(RectF(gp.x - 24.0, gp.y - 24.0, 48.0, 48.0)):
+                return False
+            if rect.intersects(RectF(gp.x - 22.0, gp.y - 66.0, 44.0, 66.0)):
+                return False
+
+        # keep clear of already placed platforms and stairs
+        for other in placed_rects:
+            padded_o = RectF(other.x - 20.0, other.y - 54.0, other.w + 40.0, other.h + 108.0)
+            if rect.intersects(padded_o):
+                return False
+
+        return True
+
+    def _score_candidate_surfaces(
+        self,
+        cand_surfs: list[dict[str, Any]],
+        surfaces: list[dict[str, Any]],
+        reachable: list[bool],
+        gear_reached: list[bool],
+        highest_top_y: float,
+        require_first_reachable: bool = False,
+    ) -> tuple[float, float]:
+        # find supporting surface with easiest climb onto the candidate
+        best_support_y = -1.0
+        best_climb = 999.0
+        entry_indices = [0] if require_first_reachable else list(range(len(cand_surfs)))
+        for idx in entry_indices:
+            cs = cand_surfs[idx]
+            for i, s in enumerate(surfaces):
+                if not reachable[i]:
+                    continue
+                if self._can_jump_between(s, cs):
+                    # ensure even the highest patrol point stays within jump reach
+                    if float(s["y"]) - highest_top_y <= 102.0:
+                        climb = float(s["y"]) - float(cs["y"])
+                        if climb < best_climb:
+                            best_climb = climb
+                            best_support_y = float(s["y"])
+
+        if best_support_y < 0.0:
+            return (-1.0, -1.0)
+
+        utility = 0.0
+        unlocked_ledges: list[int] = []
+
+        # 1. check if candidate unlocks unreachable upper solid ledges
+        for j, s in enumerate(surfaces):
+            if not reachable[j] and s["is_base"]:
+                for cs in cand_surfs:
+                    if self._can_jump_between(cs, s):
+                        utility += 150.0
+                        unlocked_ledges.append(j)
+                        break
+            elif s["is_base"] and float(s["y"]) <= 460.0:
+                for cs in cand_surfs:
+                    if self._can_jump_between(cs, s):
+                        utility += 35.0
+                        break
+
+        # 2. check if candidate directly (or via unlocked ledge) unlocks unreachable gears
+        for k, gear in enumerate(self.golden_gears):
+            gp = gear.position
+            reaches_now = False
+            for cs in cand_surfs:
+                if self._is_gear_reachable_from_surface(gp, cs):
+                    reaches_now = True
+                    break
+            if not reaches_now:
+                for j in unlocked_ledges:
+                    if self._is_gear_reachable_from_surface(gp, surfaces[j]):
+                        reaches_now = True
+                        break
+            if reaches_now:
+                if not gear_reached[k]:
+                    utility += 130.0
+                elif gp.y < 540.0:
+                    utility += 45.0
+
+        # 3. reward 2-step stepping stones climbing toward unreachable ledges or high gears
+        if utility < 80.0:
+            for j, s in enumerate(surfaces):
+                if not reachable[j] and s["is_base"]:
+                    sy = float(s["y"])
+                    scx = (float(s["lx"]) + float(s["rx"])) * 0.5
+                    for cs in cand_surfs:
+                        cy = float(cs["y"])
+                        ccx = (float(cs["lx"]) + float(cs["rx"])) * 0.5
+                        if (
+                            best_support_y - cy >= 45.0
+                            and 15.0 <= cy - sy <= 115.0
+                            and abs(ccx - scx) <= 220.0
+                        ):
+                            utility += 65.0
+                            break
+
+            for k, gear in enumerate(self.golden_gears):
+                if not gear_reached[k]:
+                    gp = gear.position
+                    for cs in cand_surfs:
+                        cy = float(cs["y"])
+                        ccx = (float(cs["lx"]) + float(cs["rx"])) * 0.5
+                        if (
+                            best_support_y - cy >= 45.0
+                            and 15.0 <= cy - gp.y <= 145.0
+                            and abs(ccx - gp.x) <= 200.0
+                        ):
+                            utility += 55.0
+                            break
+
+        if utility <= 0.0:
+            return (-1.0, -1.0)
+
+        # slight preference for comfortable mid-height climb (40..92px)
+        comfort = 12.0 - abs(best_climb - 68.0) * 0.1
+        return (utility + max(0.0, comfort), best_support_y)
+
+    def _is_platform_solvable_across_sweep(
+        self,
+        pl: TrapPlatform,
+        center: Vec2,
+        range_v: Vec2,
+        other_rects: list[RectF],
+    ) -> bool:
+        offsets = [Vec2(0.0, 0.0)]
+        if range_v.x > 0.0:
+            offsets.append(Vec2(-range_v.x, 0.0))
+            offsets.append(Vec2(range_v.x, 0.0))
+        if range_v.y > 0.0:
+            offsets.append(Vec2(0.0, -range_v.y))
+            offsets.append(Vec2(0.0, range_v.y))
+
+        spawn_pos = self.player.spawn_position
+        w = float(max(2, pl.width_tiles)) * 40.0
+        for off in offsets:
+            p = center + off
+            test_rect = RectF(p.x - w * 0.5, p.y - 11.0, w, 22.0)
+            if not LevelSolvabilityChecker.is_level_solvable(
+                self._base_solid_cells,
+                self._active_plan_holes,
+                self._active_plan_walls,
+                self._active_plan_spikes,
+                spawn_pos,
+                self._goal_positions,
+                self.gravity_on_laugh,
+                [*other_rects, test_rect],
+            ):
+                return False
+        return True
+
+    def _is_stair_solvable_across_configs(
+        self,
+        st: TrapStairs,
+        other_rects: list[RectF],
+    ) -> bool:
+        spawn_pos = self.player.spawn_position
+        for cfg in AdaptiveAIBrain.STAIR_CONFIGS:
+            step_rects = st.get_step_rects_for_config(cfg)
+            if not LevelSolvabilityChecker.is_level_solvable(
+                self._base_solid_cells,
+                self._active_plan_holes,
+                self._active_plan_walls,
+                self._active_plan_spikes,
+                spawn_pos,
+                self._goal_positions,
+                self.gravity_on_laugh,
+                [*other_rects, *step_rects],
+            ):
+                return False
+        return True
+
     def _place_adaptive_platforms_and_stairs(self) -> None:
         spawn_pos = self.player.spawn_position
-        used_spots: list[Vec2] = []
-        plat_spots: list[Vec2] = []
-        for r in range(8, 13):
-            for c in range(6, COLS - 6, 3):
-                clear = True
-                for dr in range(-2, 2):
-                    for dc in range(-2, 3):
-                        if (c + dc, r + dr) in self._base_solid_cells:
-                            clear = False
-                            break
-                    if not clear:
-                        break
-                if clear:
-                    p = Vec2(float(c) * TILE_SIZE + 20.0, float(r) * TILE_SIZE + 10.0)
-                    if not self._is_in_safe_zone(p, spawn_pos, 180.0, 145.0):
-                        plat_spots.append(p)
+        surfaces = self._get_base_surfaces()
+        reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)
+        gear_reached = self._compute_gear_reachability(surfaces, reachable)
+        placed_rects: list[RectF] = []
+        self._stair_support_y.clear()
 
-        self.rng.shuffle(plat_spots)
+        intensity = self._get_level_intensity()
+        lvl_speed_mult = float(intensity["speed_mult"])
+        lvl_range_mult = float(intensity["range_mult"])
+        lvl_tel_mult = float(intensity["telegraph_mult"])
+        lvl_stair_cd = float(intensity["stair_cooldown"])
+
+        # 1. Place floating moving platforms so they are reachable, clear, and useful
         for i, pl in enumerate(self.platforms):
             pl.visible = False
             pl.configure_and_reset(Vec2(-400.0, -400.0), 2, Vec2(0.0, 0.0), "unused")
-            for cand in plat_spots:
-                if any(cand.distance_to(u) < 220.0 for u in used_spots):
-                    continue
-                range_v = Vec2(56.0, 0.0) if (i % 2 == 0) else Vec2(46.0, 22.0)
+
+            range_options = (
+                [Vec2(56.0, 0.0), Vec2(40.0, 0.0), Vec2(24.0, 0.0)]
+                if (i % 2 == 0)
+                else [Vec2(46.0, 14.0), Vec2(36.0, 0.0), Vec2(20.0, 0.0)]
+            )
+
+            scored_cands: list[tuple[float, Vec2, Vec2]] = []
+            # align platform top surfaces with 40px tile rows so A* solvability checker recognizes them
+            for r_row in range(5, 14):
+                y_val = float(r_row) * TILE_SIZE + 11.0
+                for x_val in range(140, 1141, 20):
+                    cand = Vec2(float(x_val), y_val)
+                    chosen_range: Vec2 | None = None
+                    for rv in range_options:
+                        swept = RectF(
+                            cand.x - 40.0 - rv.x,
+                            cand.y - 11.0 - rv.y,
+                            80.0 + rv.x * 2.0,
+                            22.0 + rv.y * 2.0,
+                        )
+                        if self._is_rect_clear_for_dynamic(swept, 56.0, placed_rects):
+                            chosen_range = rv
+                            break
+                    if chosen_range is None:
+                        continue
+
+                    cand_surf = {
+                        "lx": cand.x - 40.0,
+                        "rx": cand.x + 40.0,
+                        "y": cand.y - 11.0,
+                        "is_base": False,
+                    }
+                    highest_top = cand.y - 11.0 - chosen_range.y
+                    score, _ = self._score_candidate_surfaces(
+                        [cand_surf], surfaces, reachable, gear_reached, highest_top
+                    )
+                    if score > 0.0:
+                        scored_cands.append((score + self.rng.uniform(0.0, 8.0), cand, chosen_range))
+
+            scored_cands.sort(key=lambda item: item[0], reverse=True)
+            other_rects = self._collect_platform_and_stair_rects()
+            for _, cand, rv in scored_cands[:24]:
                 pl.visible = True
-                pl.configure_and_reset(cand, 2, range_v, f"platform_{i}")
-                test_rects = self._collect_platform_and_stair_rects()
-                if LevelSolvabilityChecker.is_level_solvable(
-                    self._base_solid_cells,
-                    self._active_plan_holes,
-                    self._active_plan_walls,
-                    self._active_plan_spikes,
-                    spawn_pos,
-                    self._goal_positions,
-                    self.gravity_on_laugh,
-                    test_rects,
-                ):
-                    used_spots.append(cand)
+                safe_min = Vec2(cand.x - rv.x, cand.y - rv.y)
+                safe_max = Vec2(cand.x + rv.x, cand.y + rv.y)
+                pl.configure_and_reset(
+                    cand,
+                    2,
+                    rv,
+                    f"platform_{i}",
+                    safe_min,
+                    safe_max,
+                    speed_mult=lvl_speed_mult,
+                )
+                if self._is_platform_solvable_across_sweep(pl, cand, rv, other_rects):
+                    swept = RectF(
+                        cand.x - 40.0 - rv.x,
+                        cand.y - 11.0 - rv.y,
+                        80.0 + rv.x * 2.0,
+                        22.0 + rv.y * 2.0,
+                    )
+                    placed_rects.append(swept)
+                    surfaces.append(
+                        {"lx": cand.x - 40.0, "rx": cand.x + 40.0, "y": cand.y - 11.0, "is_base": False}
+                    )
+                    reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)
+                    gear_reached = self._compute_gear_reachability(surfaces, reachable)
                     break
                 pl.visible = False
                 pl.configure_and_reset(Vec2(-400.0, -400.0), 2, Vec2(0.0, 0.0), "unused")
 
+        # 2. Place stairs so all 5 MCTS configs stay clear, reachable, and useful
         for st in self.stairs:
             st.visible = False
             st.configure_and_reset(Vec2(-400.0, -400.0), "unused")
-            for cand in plat_spots:
-                if cand.y < 360.0 or cand.y > 540.0:
-                    continue
-                if any(cand.distance_to(u) < 190.0 for u in used_spots):
-                    continue
+
+            scored_stairs: list[tuple[float, Vec2, float]] = []
+            for y_val in range(205, 536, 15):
+                for x_val in range(160, 1121, 20):
+                    cand = Vec2(float(x_val), float(y_val))
+                    if not self._is_stair_spot_clear_all_configs(cand, placed_rects):
+                        continue
+
+                    cand_surfs = self._get_stair_surfaces_at(cand)
+                    # keep step 1 in Drop-Lead reachable when step 0 hides
+                    highest_entry = cand.y + 15.0
+                    score, support_y = self._score_candidate_surfaces(
+                        cand_surfs,
+                        surfaces,
+                        reachable,
+                        gear_reached,
+                        highest_entry,
+                        require_first_reachable=True,
+                    )
+                    if score > 0.0:
+                        if support_y - (cand.y - 17.0) <= 104.0:
+                            score += 12.0
+                        scored_stairs.append((score + self.rng.uniform(0.0, 8.0), cand, support_y))
+
+            scored_stairs.sort(key=lambda item: item[0], reverse=True)
+            other_rects = self._collect_platform_and_stair_rects()
+            for _, cand, support_y in scored_stairs[:12]:
                 st.visible = True
-                st.configure_and_reset(cand, "stairs_0")
-                test_rects = self._collect_platform_and_stair_rects()
-                if LevelSolvabilityChecker.is_level_solvable(
-                    self._base_solid_cells,
-                    self._active_plan_holes,
-                    self._active_plan_walls,
-                    self._active_plan_spikes,
-                    spawn_pos,
-                    self._goal_positions,
-                    self.gravity_on_laugh,
-                    test_rects,
-                ):
-                    used_spots.append(cand)
+                st.configure_and_reset(
+                    cand,
+                    "stairs_0",
+                    trigger_range=195.0 * lvl_range_mult,
+                    telegraph_time=clamp(0.28 * lvl_tel_mult, 0.16, 0.30),
+                    shift_cooldown=lvl_stair_cd,
+                )
+                if self._is_stair_solvable_across_configs(st, other_rects):
+                    self._stair_support_y[id(st)] = support_y
+                    placed_rects.append(RectF(cand.x - 72.0, cand.y - 49.0, 148.0, 82.0))
+                    surfaces.extend(self._get_stair_surfaces_at(cand))
+                    reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)
+                    gear_reached = self._compute_gear_reachability(surfaces, reachable)
                     break
                 st.visible = False
                 st.configure_and_reset(Vec2(-400.0, -400.0), "unused")
+
+    def _get_stair_surfaces_at(self, center: Vec2) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        hw = TrapStairs.STEP_SIZE.x * 0.5
+        hh = TrapStairs.STEP_SIZE.y * 0.5
+        for anchor in TrapStairs.BASE_ANCHORS:
+            sc = center + anchor
+            out.append({"lx": sc.x - hw, "rx": sc.x + hw, "y": sc.y - hh, "is_base": False})
+        return out
+
+    def _is_stair_spot_clear_all_configs(self, center: Vec2, placed_rects: list[RectF]) -> bool:
+        hw = TrapStairs.STEP_SIZE.x * 0.5
+        hh = TrapStairs.STEP_SIZE.y * 0.5
+        for cfg in AdaptiveAIBrain.STAIR_CONFIGS:
+            steps = cfg.get("steps", [])
+            for i in range(min(3, len(steps))):
+                step = steps[i]
+                if not bool(step["active"]):
+                    continue
+                sc = center + TrapStairs.BASE_ANCHORS[i] + step["offset"]
+                rect = RectF(sc.x - hw, sc.y - hh, TrapStairs.STEP_SIZE.x, TrapStairs.STEP_SIZE.y)
+                if not self._is_rect_clear_for_dynamic(rect, 50.0, placed_rects):
+                    return False
+        return True
+
+    def _is_stair_config_safe_runtime(self, st: TrapStairs, cfg: dict[str, Any]) -> bool:
+        other_rects: list[RectF] = []
+        for pl in self.platforms:
+            if pl.visible:
+                w = float(max(2, pl.width_tiles)) * 40.0
+                other_rects.append(
+                    RectF(
+                        pl.safe_min.x - w * 0.5,
+                        pl.safe_min.y - 11.0,
+                        (pl.safe_max.x - pl.safe_min.x) + w,
+                        (pl.safe_max.y - pl.safe_min.y) + 22.0,
+                    )
+                )
+        for other_st in self.stairs:
+            if other_st.visible and other_st is not st:
+                other_rects.extend(other_st.get_current_step_rects())
+
+        step_rects = st.get_step_rects_for_config(cfg)
+        if not step_rects:
+            return False
+        for rect in step_rects:
+            if not self._is_rect_clear_for_dynamic(rect, 50.0, other_rects):
+                return False
+
+        # keep at least one active step within jump reach of the stair's support ledge
+        support_y = self._stair_support_y.get(id(st), -1.0)
+        if support_y > 0.0:
+            if not any(support_y - sr.top <= 104.0 for sr in step_rects):
+                return False
+        return True
 
     def _collect_platform_and_stair_rects(
         self,
@@ -1161,6 +1790,25 @@ class TrapDirector:
         return s
 
     @staticmethod
+    def _wall_swept_rect(w: dict[str, Any]) -> RectF:
+        r_i: RectF = w["rect_idle"]
+        r_s: RectF = w["rect_shifted"]
+        x0 = min(r_i.x, r_s.x)
+        y0 = min(r_i.y, r_s.y)
+        x1 = max(r_i.right, r_s.right)
+        y1 = max(r_i.bottom, r_s.bottom)
+        return RectF(x0, y0, x1 - x0, y1 - y0)
+
+    @staticmethod
+    def _hole_band_rect(h: dict[str, Any], pad_y: float = 16.0) -> RectF:
+        return RectF(
+            float(h["col"]) * TILE_SIZE - 4.0,
+            float(h["row"]) * TILE_SIZE - pad_y,
+            float(h["width"]) * TILE_SIZE + 8.0,
+            pad_y * 2.0 + 4.0,
+        )
+
+    @staticmethod
     def _overlaps_any_hole(h: dict[str, Any], holes_list: list[dict[str, Any]]) -> bool:
         for other in holes_list:
             if abs(int(h["row"]) - int(other["row"])) <= 1:
@@ -1172,32 +1820,52 @@ class TrapDirector:
                     return True
         return False
 
-    @staticmethod
-    def _wall_overlaps_holes_or_walls(
-        w: dict[str, Any], holes_list: list[dict[str, Any]], walls_list: list[dict[str, Any]]
+    @classmethod
+    def _hole_overlaps_invalid(
+        cls,
+        h: dict[str, Any],
+        holes_list: list[dict[str, Any]],
+        walls_list: list[dict[str, Any]],
+        spikes_list: list[dict[str, Any]],
     ) -> bool:
-        r_i: RectF = w["rect_idle"]
-        r_s: RectF = w["rect_shifted"]
-        for other in walls_list:
-            if (
-                r_i.intersects(other["rect_idle"])
-                or r_s.intersects(other["rect_shifted"])
-                or r_i.intersects(other["rect_shifted"])
-            ):
+        if cls._overlaps_any_hole(h, holes_list):
+            return True
+        h_wall_rect = cls._hole_band_rect(h, 84.0)
+        for w in walls_list:
+            if cls._wall_swept_rect(w).intersects(h_wall_rect):
                 return True
-        for h in holes_list:
-            h_rect = RectF(
-                float(h["col"]) * TILE_SIZE - 4.0,
-                float(h["row"]) * TILE_SIZE - 84.0,
-                float(h["width"]) * TILE_SIZE + 8.0,
-                168.0,
-            )
-            if r_i.intersects(h_rect) or r_s.intersects(h_rect):
+        h_spike_rect = cls._hole_band_rect(h, 18.0)
+        for s in spikes_list:
+            if s["rect"].intersects(h_spike_rect):
                 return True
         return False
 
-    @staticmethod
+    @classmethod
+    def _wall_overlaps_holes_or_walls(
+        cls,
+        w: dict[str, Any],
+        holes_list: list[dict[str, Any]],
+        walls_list: list[dict[str, Any]],
+        spikes_list: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        w_swept = cls._wall_swept_rect(w)
+        for other in walls_list:
+            if w_swept.intersects(cls._wall_swept_rect(other)):
+                return True
+        for h in holes_list:
+            h_rect = cls._hole_band_rect(h, 84.0)
+            if w_swept.intersects(h_rect):
+                return True
+        if spikes_list:
+            w_padded = w_swept.grow(6.0)
+            for s in spikes_list:
+                if w_padded.intersects(s["rect"]):
+                    return True
+        return False
+
+    @classmethod
     def _spike_overlaps_invalid(
+        cls,
         sp: dict[str, Any],
         holes_list: list[dict[str, Any]],
         walls_list: list[dict[str, Any]],
@@ -1206,18 +1874,10 @@ class TrapDirector:
         sr: RectF = sp["rect"]
         if any(sr.grow(10.0).intersects(other["rect"]) for other in spikes_list):
             return True
-        if any(
-            sr.grow(4.0).intersects(w["rect_idle"]) or sr.grow(4.0).intersects(w["rect_shifted"])
-            for w in walls_list
-        ):
+        if any(sr.grow(6.0).intersects(cls._wall_swept_rect(w)) for w in walls_list):
             return True
         for h in holes_list:
-            h_rect = RectF(
-                float(h["col"]) * TILE_SIZE,
-                float(h["row"]) * TILE_SIZE - 16.0,
-                float(h["width"]) * TILE_SIZE,
-                36.0,
-            )
+            h_rect = cls._hole_band_rect(h, 16.0)
             if sr.intersects(h_rect):
                 return True
         return False
@@ -1393,6 +2053,9 @@ class TrapDirector:
             self._rewind_lock = max(0.0, self._rewind_lock - delta)
             return
 
+        if self._relocate_timer > 0.0:
+            self._relocate_timer = max(0.0, self._relocate_timer - delta)
+
         for ag in self.agents:
             ag.face_target(self.player.position.x)
 
@@ -1401,7 +2064,337 @@ class TrapDirector:
 
         self._evaluate_coordinated_traps()
 
+    def _cand_overlaps_dynamic_world(self, rect: RectF) -> bool:
+        for pl in self.platforms:
+            if pl.visible and rect.intersects(pl.get_current_rect()):
+                return True
+        for st in self.stairs:
+            if st.visible:
+                for sr in st.get_current_step_rects():
+                    if rect.intersects(sr):
+                        return True
+        for gear in self.golden_gears:
+            gp = gear.position
+            if rect.intersects(RectF(gp.x - 22.0, gp.y - 22.0, 44.0, 44.0)):
+                return True
+        for gp in self._goal_positions:
+            if rect.intersects(RectF(gp.x - 42.0, gp.y - 72.0, 84.0, 84.0)):
+                return True
+        return False
+
+    def _sync_active_plans(self) -> None:
+        holes: list[dict[str, Any]] = []
+        for bf in self._button_floors:
+            hc = max(1, min(COLS - 2, int(round((bf.position.x - float(bf.width_tiles) * 20.0) / TILE_SIZE))))
+            hr = max(1, min(ROWS - 1, int(round((bf.position.y - 20.0) / TILE_SIZE))))
+            holes.append(
+                {
+                    "col": hc,
+                    "row": hr,
+                    "width": bf.width_tiles,
+                    "carve": False,
+                    "button": True,
+                    "pos": bf.position,
+                    "group_id": bf.group_id,
+                    "role": "button",
+                }
+            )
+        for fl in self._get_all_dyn_floors():
+            if fl.visible and id(fl) in self._dyn_floor_plans:
+                holes.append(self._dyn_floor_plans[id(fl)])
+        self._active_plan_holes = holes
+
+        walls: list[dict[str, Any]] = [
+            self._make_wall_plan_dict(
+                bw.home_position,
+                bw.move_offset,
+                bw.width_tiles,
+                bw.height_tiles,
+                bw.group_id,
+                "button",
+                bw.trigger_range,
+                bw.telegraph_time,
+                bw.auto_return_delay,
+                True,
+            )
+            for bw in self._button_walls
+        ]
+        for wl in self._get_all_dyn_walls():
+            if wl.visible and id(wl) in self._dyn_wall_plans:
+                walls.append(self._dyn_wall_plans[id(wl)])
+        self._active_plan_walls = walls
+
+        spikes: list[dict[str, Any]] = [
+            self._make_spike_plan_dict(
+                bs.position,
+                bs.direction,
+                bs.span_tiles,
+                bs.group_id,
+                bs.role,
+                bs.trigger_range,
+                bs.telegraph_time,
+                bs.always_extended,
+                True,
+            )
+            for bs in self._button_spikes
+        ]
+        for sp in self._get_all_dyn_spikes():
+            if sp.visible and id(sp) in self._dyn_spike_plans:
+                spikes.append(self._dyn_spike_plans[id(sp)])
+        self._active_plan_spikes = spikes
+
+    def _reclaim_redundant_traps(self) -> None:
+        # revert any far-away active traps first, then hide them to free pool slots
+        far_dist = float(self._get_level_intensity()["relocate_far_dist"])
+        p_pos = self.player.position
+        plans_changed = False
+
+        for sp in self._get_all_dyn_spikes():
+            if not sp.visible or sp.always_extended or sp.role == "button":
+                continue
+            if sp.position.distance_to(p_pos) <= far_dist:
+                continue
+            if sp.state in ("TELEGRAPH", "EXTENDED"):
+                sp.retract()
+            elif sp.state == "RETRACTED" and sp._anim_kind == "":
+                sp.visible = False
+                self._dyn_spike_plans.pop(id(sp), None)
+                plans_changed = True
+
+        for wl in self._get_all_dyn_walls():
+            if not wl.visible or wl.role == "button":
+                continue
+            if wl.home_position.distance_to(p_pos) <= far_dist:
+                continue
+            if wl.position.distance_to(p_pos) <= far_dist * 0.85:
+                continue
+            if wl.state in ("TELEGRAPH", "MOVING", "SHIFTED"):
+                wl.slide_home()
+            elif wl.state == "IDLE":
+                wl.visible = False
+                self._dyn_wall_plans.pop(id(wl), None)
+                plans_changed = True
+
+        for fl in self._get_all_dyn_floors():
+            if not fl.visible or fl.role == "button":
+                continue
+            if fl.position.distance_to(p_pos) <= far_dist:
+                continue
+            if fl.state in ("TELEGRAPH", "OPEN"):
+                fl.restore()
+            elif fl.state == "SOLID" and fl._anim_kind == "":
+                old_h = self._dyn_floor_plans.pop(id(fl), None)
+                if old_h is not None and old_h.get("carve", False):
+                    for dc in range(int(old_h["width"])):
+                        cc = int(old_h["col"]) + dc
+                        rr = int(old_h["row"])
+                        while rr < ROWS and (cc, rr) in self._base_solid_cells:
+                            self._live_solid_cells.add((cc, rr))
+                            rr += 1
+                    self._baked_arena_dirty = True
+                fl.visible = False
+                plans_changed = True
+
+        if plans_changed:
+            self._sync_active_plans()
+
+    def _maybe_relocate_traps_near_player(self) -> None:
+        self._reclaim_redundant_traps()
+        if self._relocate_timer > 0.0:
+            return
+        if abs(self.player.velocity.x) < 25.0 and abs(self.player.velocity.y) < 25.0:
+            return
+
+        intensity = self._get_level_intensity()
+        min_ahead = float(intensity["relocate_min_ahead"])
+        max_ahead = float(intensity["relocate_max_ahead"])
+        reloc_cd = float(intensity["relocate_cooldown"])
+        lvl_range_mult = float(intensity["range_mult"])
+        lvl_tel_mult = float(intensity["telegraph_mult"])
+
+        p_pos = self.player.position
+        pred = self.predictor.predicted_pos_at(0.38)
+        dir_x = 1.0 if self.player.velocity.x >= 0.0 else -1.0
+
+        # collect any free (hidden) slots from the pool to form near the player
+        free_slots: list[tuple[str, Any]] = []
+        for sp in self._get_all_dyn_spikes():
+            if not sp.visible and not sp.always_extended and sp.role != "button":
+                free_slots.append(("spike", sp))
+                break
+        for wl in self._get_all_dyn_walls():
+            if not wl.visible and wl.role != "button":
+                free_slots.append(("wall", wl))
+                break
+        for fl in self._get_all_dyn_floors():
+            if not fl.visible and fl.role != "button":
+                free_slots.append(("hole", fl))
+                break
+
+        if not free_slots:
+            return
+
+        best_kind, best_trap = self.rng.choice(free_slots)
+
+        cand_key = "spikes" if best_kind == "spike" else ("walls" if best_kind == "wall" else "holes")
+        pool = self._arena_candidates.get(cand_key, [])
+        if not pool:
+            return
+
+        old_fl_p = self._dyn_floor_plans.get(id(best_trap))
+        old_wl_p = self._dyn_wall_plans.get(id(best_trap))
+        old_sp_p = self._dyn_spike_plans.get(id(best_trap))
+        other_holes = [h for h in self._active_plan_holes if h is not old_fl_p]
+        other_walls = [w for w in self._active_plan_walls if w is not old_wl_p]
+        other_spikes = [s for s in self._active_plan_spikes if s is not old_sp_p]
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for raw in pool:
+            c_pos: Vec2 = raw["pos"]
+            d_player = c_pos.distance_to(p_pos)
+            d_pred = c_pos.distance_to(pred)
+            if d_player < min_ahead or d_pred > max_ahead:
+                continue
+            if best_kind == "hole" and abs(c_pos.x - p_pos.x) < min_ahead:
+                continue
+
+            if best_kind == "spike":
+                if self._spike_overlaps_invalid(raw, other_holes, other_walls, other_spikes):
+                    continue
+                if self._cand_overlaps_dynamic_world(raw["rect"]):
+                    continue
+            elif best_kind == "wall":
+                if self._wall_overlaps_holes_or_walls(raw, other_holes, other_walls, other_spikes):
+                    continue
+                if self._cand_overlaps_dynamic_world(self._wall_swept_rect(raw)):
+                    continue
+            else:
+                if self._hole_overlaps_invalid(raw, other_holes, other_walls, other_spikes):
+                    continue
+                hw = float(raw["width"]) * 20.0
+                h_rect = RectF(c_pos.x - hw, c_pos.y - 22.0, hw * 2.0, 44.0)
+                if self._cand_overlaps_dynamic_world(h_rect):
+                    continue
+
+            ahead_bonus = 60.0 if (c_pos.x - p_pos.x) * dir_x > 25.0 else 0.0
+            sc = ahead_bonus - d_pred + self.rng.uniform(0.0, 18.0)
+            scored.append((sc, raw))
+
+        if not scored:
+            self._relocate_timer = 0.45
+            return
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        extra_rects = self._collect_platform_and_stair_rects()
+        check_origin = self.player.position if self.player.on_floor else self.predictor.predicted_landing
+        if check_origin.distance_to(p_pos) > 220.0:
+            check_origin = self.player.spawn_position
+
+        for _, cand in scored[:2]:
+            new_cand = dict(cand)
+            test_holes = list(other_holes)
+            test_walls = list(other_walls)
+            test_spikes = list(other_spikes)
+
+            if best_kind == "spike":
+                test_spikes.append(new_cand)
+            elif best_kind == "wall":
+                test_walls.append(new_cand)
+            else:
+                test_holes.append(new_cand)
+
+            ok = LevelSolvabilityChecker.is_level_solvable(
+                self._base_solid_cells,
+                test_holes,
+                test_walls,
+                test_spikes,
+                check_origin,
+                self._goal_positions,
+                self.gravity_on_laugh,
+                extra_rects,
+            )
+            if not ok:
+                continue
+
+            if best_kind == "spike":
+                ts_range_mult = float(self._active_spike_arm.get("range_mult", 1.0))
+                ts_tel_mult = float(self._active_spike_arm.get("telegraph_mult", 1.0))
+                new_cand["group_id"] = best_trap.group_id
+                new_cand["role"] = "primary"
+                best_trap.visible = True
+                best_trap.configure_and_reset(
+                    new_cand["pos"],
+                    int(new_cand["dir"]),
+                    int(new_cand["span"]),
+                    str(best_trap.group_id),
+                    "primary",
+                    clamp(float(new_cand["trigger_range"]) * ts_range_mult * lvl_range_mult, 92.0, 225.0),
+                    clamp(float(new_cand.get("telegraph", 0.28)) * ts_tel_mult * lvl_tel_mult, 0.15, 0.34),
+                    False,
+                )
+                self._dyn_spike_plans[id(best_trap)] = new_cand
+                self._notify_agent_taunt(AgentType.SPIKE, "surprise", new_cand["pos"])
+            elif best_kind == "wall":
+                ga_range_mult = float(self._active_wall_genome.get("range_mult", 1.0))
+                ga_tel_scale = float(self._active_wall_genome.get("telegraph_scale", 1.0))
+                new_cand["group_id"] = best_trap.group_id
+                new_cand["role"] = "primary"
+                best_trap.visible = True
+                best_trap.configure_and_reset(
+                    new_cand["pos"],
+                    new_cand["move_offset"],
+                    int(new_cand["w_tiles"]),
+                    int(new_cand["h_tiles"]),
+                    str(best_trap.group_id),
+                    "primary",
+                    clamp(float(new_cand["trigger_range"]) * ga_range_mult * lvl_range_mult, 105.0, 260.0),
+                    clamp(float(new_cand["telegraph"]) * ga_tel_scale * lvl_tel_mult, 0.15, 0.34),
+                    0.0,
+                )
+                self._dyn_wall_plans[id(best_trap)] = new_cand
+                self._notify_agent_taunt(AgentType.WALL, "surprise", new_cand["pos"])
+            else:
+                depth = 1
+                if new_cand.get("carve", False):
+                    max_depth = 1
+                    for dc in range(int(new_cand["width"])):
+                        cc = int(new_cand["col"]) + dc
+                        rr = int(new_cand["row"])
+                        col_depth = 0
+                        while rr < ROWS and (cc, rr) in self._base_solid_cells:
+                            self._live_solid_cells.discard((cc, rr))
+                            rr += 1
+                            col_depth += 1
+                        max_depth = max(max_depth, col_depth)
+                    depth = max_depth
+                new_cand["group_id"] = best_trap.group_id
+                new_cand["role"] = "primary"
+                best_trap.visible = True
+                best_trap.configure_and_reset(
+                    new_cand["pos"],
+                    int(new_cand["width"]),
+                    str(best_trap.group_id),
+                    "primary",
+                    95.0 * lvl_range_mult,
+                    clamp(0.27 * lvl_tel_mult, 0.16, 0.30),
+                    True,
+                    depth,
+                )
+                self._dyn_floor_plans[id(best_trap)] = new_cand
+                self._notify_agent_taunt(AgentType.HOLE, "surprise", new_cand["pos"])
+
+            self._sync_active_plans()
+            if best_kind == "hole":
+                self._baked_arena_dirty = True
+            self._coord_approved += 1
+            self._relocate_timer = reloc_cd
+            return
+
+        self._coord_vetoed += 1
+        self._relocate_timer = 0.55
+
     def _evaluate_coordinated_traps(self) -> None:
+        self._maybe_relocate_traps_near_player()
         p_pos = self.player.position
 
         # 1. Spikes (Thompson Sampling)
@@ -1476,6 +2469,9 @@ class TrapDirector:
                     st.position, st.active_config_id, self.predictor, 20, self.rng
                 )
                 cand_cfg = mcts_res["config"]
+                if not self._is_stair_config_safe_runtime(st, cand_cfg):
+                    self._coord_vetoed += 1
+                    continue
                 test_rects = self._collect_platform_and_stair_rects(st, cand_cfg)
                 verify = LevelSolvabilityChecker.find_solvable_path(
                     self._base_solid_cells,
@@ -1552,7 +2548,8 @@ class TrapDirector:
         if nearest is not None and not nearest.is_confused:
             nearest.taunt_trap("surprise", True, 1.75)
 
-    def _on_portal_cleared(self, _portal: ExitPortal) -> None:
+    def _on_portal_cleared(self, portal: ExitPortal) -> None:
+        self.last_cleared_portal_pos = portal.position
         self.player.is_locked = True
         self.player.velocity = Vec2(0.0, 0.0)
         for cb in self.on_level_cleared:
@@ -1694,23 +2691,31 @@ class TrapDirector:
                     self.agents
                 )
 
-            responsible.laugh_on_kill(True)
+            responsible.laugh_on_kill(False)
             buddy = self._find_nearest_agent(self.player.position, responsible)
             if buddy is not None and buddy.position.distance_to(self.player.position) < 235.0:
-                buddy.taunt_trap("surprise", True, 1.55)
+                buddy.taunt_trap("surprise", False, 1.55)
 
         def _do_respawn() -> None:
             self.player.respawn()
             self.game_state.attempt_count += 1
             self.plan_collective_ambush(True)
 
-        self._schedule(0.55, self.trigger_rewind_confusion)
-        self._schedule(1.10, _do_respawn)
+        def _rebuild_after_rewind() -> None:
+            self.trigger_rewind_confusion(play_sound=False)
+            _do_respawn()
 
-    def trigger_rewind_confusion(self) -> None:
+        if self.on_respawn is None:
+            self._schedule(0.55, self.trigger_rewind_confusion)
+            self._schedule(1.10, _do_respawn)
+        else:
+            self.on_respawn(_rebuild_after_rewind)
+
+    def trigger_rewind_confusion(self, play_sound: bool = True) -> None:
         self._rewind_lock = 1.55
         self._grav_banner_visible = False
-        self.audio.play_sfx("rewind", 0.03)
+        if play_sound:
+            self.audio.play_sfx("rewind", 0.03)
         for ag in self.agents:
             ag.enter_rewind_confusion(1.65)
         for sp in self.spikes:
@@ -1775,21 +2780,31 @@ class TrapDirector:
     # ------------------------------------------------------------------
     # RENDERING
     # ------------------------------------------------------------------
+    def _get_baked_arena(self) -> pygame.Surface:
+        if self._baked_arena_surf is None or self._baked_arena_dirty:
+            surf = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+            if not self.assets.headless and pygame.display.get_surface() is not None:
+                surf = surf.convert()
+            bg = self.assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
+            surf.blit(bg, (0, 0))
+            tile_surf = self.assets.get_scaled("sprites/tile_block.png", 40, 40)
+            for c, r in self._live_solid_cells:
+                surf.blit(tile_surf, (c * 40, r * 40))
+            self._baked_arena_surf = surf
+            self._baked_arena_dirty = False
+        return self._baked_arena_surf
+
     def render(self, surface: pygame.Surface) -> None:
         ox = int(round(-self.camera_offset.x))
         oy = int(round(-self.camera_offset.y))
         target = surface
         if ox != 0 or oy != 0:
-            target = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+            if self._shake_scratch_surf is None:
+                self._shake_scratch_surf = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+            target = self._shake_scratch_surf
 
-        # Background
-        bg = self.assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
-        target.blit(bg, (0, 0))
-
-        # Base solid tiles
-        tile_surf = self.assets.get_scaled("sprites/tile_block.png", 40, 40)
-        for c, r in self._live_solid_cells:
-            target.blit(tile_surf, (c * 40, r * 40))
+        # Baked background + static solid tiles
+        target.blit(self._get_baked_arena(), (0, 0))
 
         for fl in self.floors:
             fl.render(target, self.assets)

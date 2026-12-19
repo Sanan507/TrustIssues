@@ -1,6 +1,6 @@
 # Trust-Issues
 
-A 2D adaptive-trap platformer for **CS-272 (Artificial Intelligence)** written in pure Python using **pygame-ce**. Three scheming trap agents coordinate collapsible floors, sliding walls, retractable spikes, adaptive moving platforms, and dynamic stairs in response to player behavior across 5 stages while mathematically verifying that every stage remains solvable.
+A 2D adaptive-trap platformer for **CS-272 (Artificial Intelligence)** written in pure Python using **pygame-ce**. Three scheming trap agents coordinate collapsible floors, sliding walls, retractable spikes, adaptive moving platforms, and dynamic stairs in response to player behavior across 6 stages while mathematically verifying that every stage remains solvable.
 
 > **Branch archive:** The earlier prototype is preserved on `legacy-python`.
 
@@ -23,8 +23,8 @@ $env:PYTHONPATH = "src"
 # Play the game
 python -m trust_issues
 
-# Jump straight to a specific stage (1..5) with the Bot Player enabled
-python -m trust_issues --level 5 --bot
+# Jump straight to a specific stage (1..6) with the Bot Player enabled
+python -m trust_issues --level 6 --bot
 
 # Run a headless bot simulation (no window)
 python -m trust_issues --headless --level 1 --ticks 240
@@ -51,11 +51,11 @@ python -m ruff check src tests
 - **Manipulator Walls (`AdaptiveAIBrain` — Genetic Algorithm):** Evolves wall range, telegraph scale, combo weight, and lead time genomes with elitism, crossover, and mutation.
 - **Moving Platforms (`AdaptiveAIBrain` — Fuzzy Logic):** Smoothly shifts between `PATROL`, `CARRY`, `LURE-DRIFT`, and `DISRUPT-SLIDE` using Kalman landing proximity.
 - **Stair Manipulators (`AdaptiveAIBrain` — MCTS):** UCB1 rollouts evaluating discrete stair layouts in real time.
-- **Fairness Gate (`LevelSolvabilityChecker`):** A* jump-arc reachability verifier run after every placement and stair change (including inverted ceiling paths on Stage 5) so no trap ever softlocks a stage.
+- **Fairness Gate (`LevelSolvabilityChecker`):** A* jump-arc reachability verifier run after every placement and stair change (including inverted ceiling paths on Stage 6) so no trap ever softlocks a stage.
 
 ## Project Layout
 
 - `src/trust_issues/` — Core game package (`ai/`, `entities/`, `ui/`, `director.py`, `game_state.py`, `app.py`)
-- `levels/` — JSON stage definitions for Stages 1–5 (`level_1.json`–`level_5.json`)
+- `levels/` — JSON stage definitions for Stages 1–6 (`level_1.json`–`level_6.json`)
 - `assets/` — Sprites, backgrounds, TrueType fonts, and audio SFX/BGM
 - `tests/` — Pytest unit and headless integration tests

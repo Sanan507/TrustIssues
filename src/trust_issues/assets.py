@@ -19,6 +19,7 @@ class AssetManager:
         self.headless = headless
         self._images: dict[str, pygame.Surface] = {}
         self._scaled: dict[tuple[str, int, int, bool, bool], pygame.Surface] = {}
+        self._tinted: dict[tuple[int, tuple[int, int, int, int]], pygame.Surface] = {}
         self._fonts: dict[tuple[str, int], pygame.font.Font] = {}
         self.walk_frames: list[pygame.Surface] = []
         self._load_walk_frames()
@@ -30,7 +31,7 @@ class AssetManager:
         if full.exists():
             surf = pygame.image.load(str(full))
             if not self.headless and pygame.display.get_surface() is not None:
-                surf = surf.convert_alpha()
+                surf = surf.convert() if "backgrounds/" in rel_path else surf.convert_alpha()
         else:
             surf = pygame.Surface((40, 40), pygame.SRCALPHA)
             surf.fill((255, 0, 255, 180))
@@ -96,12 +97,23 @@ class AssetManager:
         self._fonts[key] = font
         return font
 
-    @staticmethod
-    def tint_surface(surf: pygame.Surface, rgba: tuple[int, int, int, int]) -> pygame.Surface:
+    _tint_cache: dict[tuple[int, tuple[int, int, int, int]], pygame.Surface] = {}
+
+    @classmethod
+    def tint_surface(cls, surf: pygame.Surface, rgba: tuple[int, int, int, int]) -> pygame.Surface:
+        if rgba == (255, 255, 255, 255):
+            return surf
+        key = (id(surf), rgba)
+        cached = cls._tint_cache.get(key)
+        if cached is not None:
+            return cached
         out = surf.copy()
         r, g, b, a = rgba
         if (r, g, b) != (255, 255, 255):
             out.fill((r, g, b, 255), special_flags=pygame.BLEND_RGBA_MULT)
         if a < 255:
             out.set_alpha(a)
+        if len(cls._tint_cache) >= 256:
+            cls._tint_cache.clear()
+        cls._tint_cache[key] = out
         return out

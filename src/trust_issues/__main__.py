@@ -1,5 +1,4 @@
 """CLI entry point for Trust-Issues (`python -m trust_issues`)."""
-
 from __future__ import annotations
 
 import argparse
@@ -11,7 +10,7 @@ from .storage import LocalStorage
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Trust-Issues — 2D Adaptive-Trap Platformer")
-    parser.add_argument("--level", type=int, default=None, help="Jump directly to stage 1..5")
+    parser.add_argument("--level", type=int, default=None, help="Jump directly to stage 1..6")
     parser.add_argument("--bot", action="store_true", help="Enable autonomous Bot Player")
     parser.add_argument("--headless", action="store_true", help="Run headless simulation without window")
     parser.add_argument("--ticks", type=int, default=240, help="Ticks to simulate in --headless mode")

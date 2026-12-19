@@ -581,6 +581,9 @@ class TrapPlatform:
         self._target_pos: Vec2 = Vec2(0.0, 0.0)
         self._telegraph_glow: float = 0.0
         self._rewind_timer: float = 0.0
+        self.safe_min: Vec2 = Vec2(0.0, 0.0)
+        self.safe_max: Vec2 = Vec2(1280.0, 720.0)
+        self.speed_mult: float = 1.0
 
     def configure_and_reset(
         self,
@@ -588,6 +591,9 @@ class TrapPlatform:
         new_width_tiles: int = 2,
         new_patrol_range: Vec2 = Vec2(56.0, 0.0),
         new_group_id: str = "platform",
+        safe_min: Vec2 | None = None,
+        safe_max: Vec2 | None = None,
+        speed_mult: float = 1.0,
     ) -> None:
         self.home_position = new_home
         self.position = new_home
@@ -595,12 +601,21 @@ class TrapPlatform:
         self.width_tiles = max(2, new_width_tiles)
         self.patrol_range = new_patrol_range
         self.group_id = new_group_id
+        self.speed_mult = max(0.5, speed_mult)
+        self.patrol_speed = 1.65 * self.speed_mult
         self.fuzzy_mode = "PATROL"
         self.disrupt_strength = 0.0
         self.frame_delta = Vec2(0.0, 0.0)
         self._patrol_phase = random.uniform(0.0, math.tau)
         self._telegraph_glow = 0.0
         self._rewind_timer = 0.0
+        # keep fuzzy sliding inside cleared bounds around home
+        if safe_min is not None and safe_max is not None:
+            self.safe_min = safe_min
+            self.safe_max = safe_max
+        else:
+            self.safe_min = Vec2(new_home.x - new_patrol_range.x, new_home.y - new_patrol_range.y)
+            self.safe_max = Vec2(new_home.x + new_patrol_range.x, new_home.y + new_patrol_range.y)
 
     def get_current_rect(self) -> RectF:
         w = float(max(2, self.width_tiles)) * 40.0
@@ -629,8 +644,17 @@ class TrapPlatform:
             self._target_pos = self.home_position + off
             self._telegraph_glow = min(1.0, self._telegraph_glow + delta * 5.0)
 
-        speed = 215.0 if self.fuzzy_mode == "DISRUPT-SLIDE" else 130.0
-        self.position = self.position.move_toward(self._target_pos, speed * delta)
+        self._target_pos = Vec2(
+            clamp(self._target_pos.x, self.safe_min.x, self.safe_max.x),
+            clamp(self._target_pos.y, self.safe_min.y, self.safe_max.y),
+        )
+        base_speed = 215.0 if self.fuzzy_mode == "DISRUPT-SLIDE" else 130.0
+        speed = base_speed * self.speed_mult
+        next_pos = self.position.move_toward(self._target_pos, speed * delta)
+        self.position = Vec2(
+            clamp(next_pos.x, self.safe_min.x, self.safe_max.x),
+            clamp(next_pos.y, self.safe_min.y, self.safe_max.y),
+        )
         self.frame_delta = self.position - prev
 
     def rewind_reset(self) -> None:
@@ -691,6 +715,7 @@ class TrapStairs:
         self._pending_config: dict[str, Any] = {}
         self._timer: float = 0.0
         self._cooldown: float = 0.0
+        self.shift_cooldown: float = 1.65
 
         self._step_active: list[bool] = [True, True, True]
         self._step_offsets: list[Vec2] = [Vec2(0.0, 0.0), Vec2(0.0, 0.0), Vec2(0.0, 0.0)]
@@ -702,9 +727,19 @@ class TrapStairs:
         self._anim_t: float = 1.0
         self._anim_dur: float = 0.18
 
-    def configure_and_reset(self, new_pos: Vec2, new_group_id: str = "stairs") -> None:
+    def configure_and_reset(
+        self,
+        new_pos: Vec2,
+        new_group_id: str = "stairs",
+        trigger_range: float = 195.0,
+        telegraph_time: float = 0.28,
+        shift_cooldown: float = 1.65,
+    ) -> None:
         self.position = new_pos
         self.group_id = new_group_id
+        self.trigger_range = trigger_range
+        self.telegraph_time = telegraph_time
+        self.shift_cooldown = shift_cooldown
         self.state = "READY"
         self.active_config_id = 0
         self.active_config_name = "Full Steps"
@@ -845,7 +880,7 @@ class TrapStairs:
             self._timer -= delta
             if self._timer <= 0.0:
                 self.state = "READY"
-                self._cooldown = 1.65
+                self._cooldown = self.shift_cooldown
         elif self.state == "REWINDING":
             self._timer -= delta
             if self._timer <= 0.0:

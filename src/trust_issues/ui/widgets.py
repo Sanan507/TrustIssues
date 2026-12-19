@@ -109,7 +109,7 @@ class Button:
     rect: pygame.Rect
     text: str
     on_click: Callable[[], None] | None = None
-    style: str = "glass"  # "gold" or "glass"
+    style: str = "glass"  # "gold", "glass", or "danger"
     accent: tuple[int, int, int, int] = GLASS_ACCENT_DEFAULT
     font_size: int = 15
     disabled: bool = False
@@ -166,6 +166,27 @@ class Button:
             pygame.draw.rect(btn_surf, bg, pygame.Rect(0, 0, self.rect.w, self.rect.h), border_radius=8)
             pygame.draw.rect(
                 btn_surf, border, pygame.Rect(0, 0, self.rect.w, self.rect.h), width=1, border_radius=8
+            )
+        elif self.style == "danger":
+            if self.disabled:
+                bg = (52, 34, 38, 195)
+                border = (89, 64, 68, 170)
+                fg = (158, 140, 144)
+            elif self.pressed:
+                bg = (88, 20, 28, 245)
+                border = (219, 76, 88, 255)
+                fg = (240, 208, 212)
+            elif self.hovered:
+                bg = (150, 36, 48, 240)
+                border = (255, 118, 128, 255)
+                fg = (255, 255, 255)
+            else:
+                bg = (115, 28, 38, 225)
+                border = (219, 76, 88, 210)
+                fg = (255, 232, 234)
+            pygame.draw.rect(btn_surf, bg, pygame.Rect(0, 0, self.rect.w, self.rect.h), border_radius=7)
+            pygame.draw.rect(
+                btn_surf, border, pygame.Rect(0, 0, self.rect.w, self.rect.h), width=1, border_radius=7
             )
         else:
             if self.disabled:

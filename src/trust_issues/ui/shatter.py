@@ -44,12 +44,13 @@ class ShatterTransition:
         old_surface: pygame.Surface,
         on_swap: Callable[[], pygame.Surface],
         on_done: Callable[[], None],
+        play_sound: bool = True,
     ) -> None:
         self._on_swap = on_swap
         self._on_done = on_done
         self._build_shards(old_surface)
-        if self.audio is not None and hasattr(self.audio, "play_sfx"):
-            self.audio.play_sfx("shatter", 0.0)
+        if play_sound and self.audio is not None and hasattr(self.audio, "play_sfx"):
+            self.audio.play_sfx("shatter", 0.0, 4.0)
         self.active = True
         self._phase = "burst"
         self._t = 0.0
@@ -190,3 +191,126 @@ class ShatterTransition:
             flash = pygame.Surface((VIEWPORT_W, VIEWPORT_H), pygame.SRCALPHA)
             flash.fill((255, 250, 230, int(clamp(self._flash_alpha, 0.0, 1.0) * 255)))
             surface.blit(flash, (0, 0))
+
+
+class PortalZoomTransition:
+    """Zooms into the exit portal on stage clear, and zooms out with swoosh on stage load."""
+
+    def __init__(self, audio: object | None = None) -> None:
+        self.audio = audio
+        self.active: bool = False
+        self._mode: str = ""  # "zoom_in" | "reveal" | "zoom_out"
+        self._t: float = 0.0
+        self._dur: float = 0.45
+        self._src_surf: pygame.Surface | None = None
+        self._new_surf: pygame.Surface | None = None
+        self._focus: Vec2 = Vec2(VIEWPORT_W * 0.5, VIEWPORT_H * 0.5)
+        self._on_swap: Callable[[], pygame.Surface] | None = None
+        self._on_done: Callable[[], None] | None = None
+
+    def start_zoom_in(
+        self,
+        old_surface: pygame.Surface,
+        focus_pos: Vec2,
+        on_swap: Callable[[], pygame.Surface],
+        on_done: Callable[[], None],
+    ) -> None:
+        self._src_surf = old_surface
+        self._new_surf = None
+        self._focus = Vec2(
+            clamp(focus_pos.x, 40.0, float(VIEWPORT_W - 40)),
+            clamp(focus_pos.y, 40.0, float(VIEWPORT_H - 40)),
+        )
+        self._on_swap = on_swap
+        self._on_done = on_done
+        self._mode = "zoom_in"
+        self._t = 0.0
+        self._dur = 0.48
+        self.active = True
+
+    def start_zoom_out(
+        self,
+        new_surface: pygame.Surface,
+        focus_pos: Vec2,
+        on_done: Callable[[], None],
+    ) -> None:
+        self._src_surf = new_surface
+        self._new_surf = None
+        self._focus = Vec2(
+            clamp(focus_pos.x, 40.0, float(VIEWPORT_W - 40)),
+            clamp(focus_pos.y, 40.0, float(VIEWPORT_H - 40)),
+        )
+        self._on_swap = None
+        self._on_done = on_done
+        self._mode = "zoom_out"
+        self._t = 0.0
+        self._dur = 0.46
+        self.active = True
+        if self.audio is not None and hasattr(self.audio, "play_sfx"):
+            self.audio.play_sfx("swoosh", 0.03)
+
+    def update(self, delta: float) -> None:
+        if not self.active:
+            return
+        self._t = min(1.0, self._t + delta / self._dur)
+        if self._t < 1.0:
+            return
+
+        if self._mode == "zoom_in":
+            if self._on_swap is not None:
+                self._new_surf = self._on_swap()
+            self._mode = "reveal"
+            self._t = 0.0
+            self._dur = 0.22
+        else:
+            self.active = False
+            self._src_surf = None
+            self._new_surf = None
+            if self._on_done is not None:
+                self._on_done()
+
+    def _draw_zoomed(
+        self,
+        surface: pygame.Surface,
+        src: pygame.Surface,
+        scale: float,
+        center_pull: float,
+        alpha: int = 255,
+    ) -> None:
+        sw = max(40, int(round(float(VIEWPORT_W) / max(1.0, scale))))
+        sh = max(24, int(round(float(VIEWPORT_H) / max(1.0, scale))))
+        norm_x = lerpf(self._focus.x / float(VIEWPORT_W), 0.5, center_pull)
+        norm_y = lerpf(self._focus.y / float(VIEWPORT_H), 0.5, center_pull)
+        sx = int(round(clamp(self._focus.x - float(sw) * norm_x, 0.0, float(VIEWPORT_W - sw))))
+        sy = int(round(clamp(self._focus.y - float(sh) * norm_y, 0.0, float(VIEWPORT_H - sh))))
+        crop = src.subsurface(pygame.Rect(sx, sy, sw, sh))
+        scaled = pygame.transform.smoothscale(crop, (VIEWPORT_W, VIEWPORT_H))
+        if alpha < 255:
+            scaled.set_alpha(alpha)
+        surface.blit(scaled, (0, 0))
+
+    def render(self, surface: pygame.Surface) -> None:
+        if not self.active:
+            return
+
+        if self._mode == "zoom_in" and self._src_surf is not None:
+            ease = self._t * self._t * self._t
+            scale = lerpf(1.0, 3.8, ease)
+            self._draw_zoomed(surface, self._src_surf, scale, ease)
+            # soft portal glow fade into clear screen
+            flash_a = int(clamp(ease * 235.0, 0.0, 255.0))
+            if flash_a > 2:
+                overlay = pygame.Surface((VIEWPORT_W, VIEWPORT_H), pygame.SRCALPHA)
+                overlay.fill((16, 26, 36, flash_a))
+                surface.blit(overlay, (0, 0))
+        elif self._mode == "reveal" and self._new_surf is not None:
+            surface.fill((16, 26, 36))
+            fade = self._new_surf.copy()
+            fade.set_alpha(int(clamp(ease_out_cubic(self._t), 0.0, 1.0) * 255))
+            surface.blit(fade, (0, 0))
+        elif self._mode == "zoom_out" and self._src_surf is not None:
+            ease = ease_out_cubic(self._t)
+            scale = lerpf(2.6, 1.0, ease)
+            alpha = int(clamp(lerpf(70.0, 255.0, min(1.0, self._t * 2.2)), 0.0, 255.0))
+            surface.fill((20, 25, 36))
+            self._draw_zoomed(surface, self._src_surf, scale, 1.0 - ease, alpha=alpha)

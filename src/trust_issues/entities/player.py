@@ -361,7 +361,7 @@ class PlayerExplorer:
         self.velocity = Vec2(-float(self._facing) * 90.0, -340.0 * float(self.gravity_dir))
         self.anim = "bonk"
         if self.audio is not None:
-            self.audio.play_sfx("death", 0.05)
+            self.audio.play_sfx("death", 0.05, 5.0)
         for cb in self.on_died:
             cb(reason)
 
