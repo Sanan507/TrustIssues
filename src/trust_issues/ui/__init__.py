@@ -7,10 +7,10 @@ from .screens import (
     LevelSelectModal,
     PauseOverlay,
     StoryIntroScreen,
-    TitleScreen,
     VictoryScreen,
 )
 from .shatter import PortalZoomTransition, ShatterTransition
+from .title_screen import TitleScreen
 from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
 
 __all__ = [

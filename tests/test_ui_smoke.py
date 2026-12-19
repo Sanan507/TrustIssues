@@ -390,3 +390,44 @@ def test_settings_fullscreen_toggle_and_esc_close() -> None:
     assert modal.is_open is False
 
 
+def test_title_screen_keyboard_mouse_navigation_and_render() -> None:
+    app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
+    ts = app.title_screen
+
+    # Advance intro past fade/stagger
+    for _ in range(120):
+        ts.update(1.0 / 60.0, (640, 360))
+    app.render_to_canvas()
+
+    labels = ts.menu_labels()
+    assert labels[0] == "PLAY"
+    stage_idx = labels.index("STAGE SELECT")
+    for _ in range(stage_idx):
+        assert ts.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (640, 360)) is True
+    assert ts._selected == stage_idx
+
+    # Enter opens Level Select; Esc closes it
+    assert ts.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (640, 360)) is True
+    assert ts.level_select.visible is True
+    assert ts.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), (640, 360)) is True
+    assert ts.level_select.visible is False
+
+    # Mouse hover + click opens Settings modal
+    set_idx = labels.index("SETTINGS")
+    spos = ts.item_rect(set_idx).center
+    ts.handle_event(pygame.event.Event(pygame.MOUSEMOTION, pos=spos), spos)
+    assert ts._selected == set_idx
+    assert ts.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=spos), spos) is True
+    assert ts.handle_event(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=spos), spos) is True
+    assert ts.settings_modal.is_open is True
+    assert ts.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), spos) is True
+    assert ts.settings_modal.is_open is False
+
+    # Continue variant after progressing
+    app.game_state.unlocked_level = 3
+    ts.refresh()
+    assert ts.menu_labels()[0] == "CONTINUE"
+    app.render_to_canvas()
+
+
+
