@@ -351,5 +351,66 @@ def test_trap_stairs_render_all_states() -> None:
         st._step_active[1] = True
 
 
+def test_dynamic_trap_variety_across_all_six_levels() -> None:
+    assets = AssetManager(headless=True)
+    audio = AudioManager(headless=True)
+
+    for lvl in range(1, 7):
+        gs = GameState(storage=LocalStorage(persist=False), audio=audio)
+        d = TrapDirector(lvl, gs, audio, assets, rng=random.Random(200 + lvl))
+
+        hole_cols: list[tuple[int, ...]] = []
+        wall_cols: list[tuple[int, ...]] = []
+        spike_layouts: list[tuple[tuple[int, int], ...]] = []
+        btn_spike_layouts: list[tuple[tuple[int, int], ...]] = []
+
+        for attempt in range(6):
+            if attempt > 0:
+                d.plan_collective_ambush(True)
+            assert d._path_verified is True, f"Stage {lvl} attempt {attempt} failed solvability"
+            for s in d._active_plan_spikes:
+                for w in d._active_plan_walls:
+                    assert not s["rect"].intersects(TrapDirector._wall_swept_rect(w))
+                for h in d._active_plan_holes:
+                    assert not s["rect"].intersects(TrapDirector._hole_band_rect(h, 12.0))
+
+            hole_cols.append(
+                tuple(sorted(int(f.position.x // 40) for f in d.floors if f.visible and f.role != "button"))
+            )
+            wall_cols.append(
+                tuple(
+                    sorted(
+                        int(w.home_position.x // 40)
+                        for w in d.walls
+                        if w.visible and w.role != "button"
+                    )
+                )
+            )
+            spike_layouts.append(
+                tuple(
+                    sorted(
+                        (int(s.position.x // 40), int(s.position.y // 40))
+                        for s in d.spikes
+                        if s.visible and s.role != "button" and not s.always_extended
+                    )
+                )
+            )
+            if lvl == 2:
+                btns = [s for s in d._button_spikes if not s.always_extended]
+                assert all(s.role == "button" and s.group_id == "npc_wave" for s in btns)
+                btn_spike_layouts.append(
+                    tuple(sorted((int(s.position.x // 40), int(s.position.y // 40)) for s in btns))
+                )
+
+        assert len(set(hole_cols)) >= 3, f"Stage {lvl} holes too repetitive: {hole_cols}"
+        assert len(set(wall_cols)) >= 3, f"Stage {lvl} walls too repetitive: {wall_cols}"
+        assert len(set(spike_layouts)) >= 4, f"Stage {lvl} spikes too repetitive: {spike_layouts}"
+        if len(set(hole_cols)) == 2:
+            assert not all(hole_cols[i] == hole_cols[i + 2] for i in range(len(hole_cols) - 2))
+        if lvl == 2:
+            assert len(set(btn_spike_layouts)) >= 3, f"L2 button spikes too static: {btn_spike_layouts}"
+
+
+
 
 

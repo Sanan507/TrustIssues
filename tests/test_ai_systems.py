@@ -352,3 +352,29 @@ def test_find_path_from_current_upright_and_inverted() -> None:
     )
     assert res_inv["solvable"] is True
     assert len(res_inv["path_points"]) >= 2
+
+
+def test_recent_plans_sanitize_round_trip() -> None:
+    raw = {
+        "2": {
+            "recent_plans": {
+                "holes": [[7, 15], [99, -3], ["bad", 1], [12, 15], [14, 15], [16, 15], [18, 15], [20, 15]],
+                "walls": [[9, 16], [True, 2], [11, 14]],
+                "spikes": [[6, 15]],
+                "plats": "invalid",
+                "stairs": [[8, 11], [14, 9]],
+            }
+        }
+    }
+    cleaned = sanitize_ai_memory(raw)
+    rp = cleaned["2"]["recent_plans"]
+    assert set(rp.keys()) == {"holes", "walls", "spikes", "plats", "stairs"}
+    # Invalid entries dropped, out-of-range clamped, list capped at 6
+    assert len(rp["holes"]) == 6
+    assert rp["holes"][0] == [40, 0]
+    assert rp["holes"][-1] == [20, 15]
+    assert rp["walls"] == [[9, 16], [11, 14]]
+    assert rp["spikes"] == [[6, 15]]
+    assert rp["plats"] == []
+    assert rp["stairs"] == [[8, 11], [14, 9]]
+

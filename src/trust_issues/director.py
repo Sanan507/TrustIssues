@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import pygame
 
 from .ai import AdaptiveAIBrain, BotPlayer, LevelSolvabilityChecker, PlayerPredictor
+from .ai.adaptive_ai_brain import RECENT_PLAN_HISTORY_CAP
 from .config import COLS, ROWS, TILE_SIZE, VIEWPORT_H, VIEWPORT_W
 from .entities import (
     AgentType,
@@ -166,6 +167,7 @@ class TrapDirector:
         self._scene_dyn_walls: list[TrapWall] = []
         self._scene_dyn_floors: list[TrapFloor] = []
         self._button_spikes: list[TrapSpike] = []
+        self._button_spike_homes: dict[int, tuple[Vec2, int, int, float, float]] = {}
         self._button_walls: list[TrapWall] = []
         self._button_floors: list[TrapFloor] = []
 
@@ -190,6 +192,13 @@ class TrapDirector:
             self.spikes.append(sp)
             if sp.role == "button" or sp.always_extended:
                 self._button_spikes.append(sp)
+                self._button_spike_homes[id(sp)] = (
+                    sp.position,
+                    int(sp.direction),
+                    int(sp.span_tiles),
+                    float(sp.trigger_range),
+                    float(sp.telegraph_time),
+                )
             else:
                 self._scene_dyn_spikes.append(sp)
 
@@ -283,6 +292,14 @@ class TrapDirector:
         self._prev_hole_cols: list[int] = []
         self._prev_wall_cols: list[int] = []
         self._prev_spike_cols: list[int] = []
+        self._last_zone_mode: str = ""
+        self._recent_holes: list[list[int]] = []
+        self._recent_walls: list[list[int]] = []
+        self._recent_spikes: list[list[int]] = []
+        self._recent_plats: list[list[int]] = []
+        self._recent_stairs: list[list[int]] = []
+        self._recent_reloc_cols: list[int] = []
+        self._pending_button_spike_coords: list[list[int]] = []
         self._agent_assigned_traps: dict[AgentType, list[Any]] = {}
         self._stair_support_y: dict[int, float] = {}
         self._arena_candidates: dict[str, list[dict[str, Any]]] = {"holes": [], "walls": [], "spikes": []}
@@ -557,6 +574,25 @@ class TrapDirector:
         if "|" in prev_sig:
             self._decode_prev_cols(prev_sig)
 
+        level_mem = AdaptiveAIBrain.ensure_level_memory(
+            self.game_state.ai_memory, self.level_number, self.rng
+        )
+        recent = level_mem["recent_plans"]
+        if not self._recent_holes and recent.get("holes"):
+            self._recent_holes = [list(p) for p in recent["holes"]]
+        if not self._recent_walls and recent.get("walls"):
+            self._recent_walls = [list(p) for p in recent["walls"]]
+        if not self._recent_spikes and recent.get("spikes"):
+            self._recent_spikes = [list(p) for p in recent["spikes"]]
+        if not self._recent_plats and recent.get("plats"):
+            self._recent_plats = [list(p) for p in recent["plats"]]
+        if not self._recent_stairs and recent.get("stairs"):
+            self._recent_stairs = [list(p) for p in recent["stairs"]]
+
+        zone_choices = [m for m in ("early", "mid", "spread", "upper") if m != self._last_zone_mode]
+        zone_mode = self.rng.choice(zone_choices)
+        self._last_zone_mode = zone_mode
+
         spawn_pos = self.player.spawn_position
         candidates = self._scan_arena_candidates(spawn_pos)
         self._arena_candidates = candidates
@@ -594,20 +630,112 @@ class TrapDirector:
             for bw in self._button_walls
         ]
 
-        plan_spikes: list[dict[str, Any]] = [
-            self._make_spike_plan_dict(
-                bs.position,
-                bs.direction,
-                bs.span_tiles,
-                bs.group_id,
-                bs.role,
-                bs.trigger_range,
-                bs.telegraph_time,
-                bs.always_extended,
-                True,
+        plan_spikes: list[dict[str, Any]] = []
+        self._pending_button_spike_coords = []
+        for bs in self._button_spikes:
+            if bs.always_extended:
+                plan_spikes.append(
+                    self._make_spike_plan_dict(
+                        bs.position,
+                        bs.direction,
+                        bs.span_tiles,
+                        bs.group_id,
+                        bs.role,
+                        bs.trigger_range,
+                        bs.telegraph_time,
+                        True,
+                        True,
+                    )
+                )
+
+        # Dynamically relocate non-always_extended button spikes across valid spots
+        for bs in self._button_spikes:
+            if bs.always_extended:
+                continue
+            home_pos, orig_dir, orig_span, orig_trig, orig_tel = self._button_spike_homes.get(
+                id(bs),
+                (
+                    bs.position,
+                    int(bs.direction),
+                    int(bs.span_tiles),
+                    float(bs.trigger_range),
+                    float(bs.telegraph_time),
+                ),
             )
-            for bs in self._button_spikes
-        ]
+            btn_cands: list[tuple[float, dict[str, Any]]] = []
+            for raw in candidates["spikes"]:
+                if int(raw["span"]) != orig_span and int(raw["span"]) != 1:
+                    continue
+                b_pos: Vec2 = raw["pos"]
+                b_col = int(raw["col"])
+                b_row = int(math.floor(b_pos.y / TILE_SIZE))
+                sc = self.rng.uniform(0.0, 6.5)
+                if abs(b_pos.y - home_pos.y) <= 180.0:
+                    sc += 2.2
+                sc += self._recency_penalty(b_col, b_row, self._recent_spikes, col_radius=1)
+                for pc in self._pending_button_spike_coords:
+                    if abs(b_col - pc[0]) <= 1 and abs(b_row - pc[1]) <= 1:
+                        sc -= 10.0
+                btn_cands.append((sc, raw))
+            btn_cands.sort(key=lambda item: item[0], reverse=True)
+
+            placed = False
+            attempts = 0
+            for _, cand in btn_cands:
+                if attempts >= 24:
+                    break
+                if self._spike_overlaps_invalid(cand, plan_holes, plan_walls, plan_spikes):
+                    continue
+                if any(prev["pos"].distance_to(cand["pos"]) < 100.0 for prev in plan_spikes):
+                    continue
+                attempts += 1
+                sp_dict = self._make_spike_plan_dict(
+                    cand["pos"],
+                    int(cand["dir"]),
+                    int(cand["span"]),
+                    bs.group_id,
+                    "button",
+                    orig_trig,
+                    orig_tel,
+                    False,
+                    True,
+                    int(cand["col"]),
+                )
+                plan_spikes.append(sp_dict)
+                if LevelSolvabilityChecker.is_level_solvable(
+                    self._base_solid_cells,
+                    plan_holes,
+                    plan_walls,
+                    plan_spikes,
+                    spawn_pos,
+                    self._goal_positions,
+                    self.gravity_on_laugh,
+                ):
+                    bs.configure_and_reset(
+                        cand["pos"],
+                        int(cand["dir"]),
+                        int(cand["span"]),
+                        bs.group_id,
+                        "button",
+                        orig_trig,
+                        orig_tel,
+                        False,
+                    )
+                    b_row = int(math.floor(cand["pos"].y / TILE_SIZE))
+                    self._pending_button_spike_coords.append([int(cand["col"]), b_row])
+                    placed = True
+                    break
+                plan_spikes.pop()
+
+            if not placed:
+                bs.configure_and_reset(
+                    home_pos, orig_dir, orig_span, bs.group_id, "button", orig_trig, orig_tel, False
+                )
+                plan_spikes.append(
+                    self._make_spike_plan_dict(
+                        home_pos, orig_dir, orig_span, bs.group_id, "button", orig_trig, orig_tel, False, True
+                    )
+                )
 
         rejected_count = 0
         hole_picks: list[dict[str, Any]] = []
@@ -616,12 +744,11 @@ class TrapDirector:
         hole_focus = Vec2(0.0, 0.0)
         wall_focus = Vec2(0.0, 0.0)
 
-        # Round 1: HoleAgent (start with 1 hole near spawn; pool unlocks more dynamically)
+        # Round 1: HoleAgent (start with 1 hole spread across the arena; pool unlocks more dynamically)
         hole_target_count = min(1, len(self._get_all_dyn_floors()))
         hole_cands = [dict(c) for c in candidates["holes"]]
         self.rng.shuffle(hole_cands)
-        self._sort_hole_candidates(hole_cands, hole_picks)
-        hole_cands.sort(key=lambda c: 0 if c["pos"].distance_to(spawn_pos) <= 520.0 else 1)
+        self._sort_hole_candidates(hole_cands, hole_picks, spawn_pos, zone_mode)
         hole_attempts = 0
         for h_cand in hole_cands:
             if len(hole_picks) >= hole_target_count or hole_attempts >= 28:
@@ -650,12 +777,11 @@ class TrapDirector:
                 plan_holes.pop()
                 rejected_count += 1
 
-        # Round 2: WallAgent (start with 1 wall near spawn; pool unlocks more dynamically)
+        # Round 2: WallAgent (start with 1 wall spread across the arena; pool unlocks more dynamically)
         wall_target_count = min(1, len(self._get_all_dyn_walls()))
         wall_cands = [dict(c) for c in candidates["walls"]]
         self.rng.shuffle(wall_cands)
-        self._sort_wall_candidates(wall_cands, hole_focus, wall_picks, chosen_strat)
-        wall_cands.sort(key=lambda c: 0 if c["pos"].distance_to(spawn_pos) <= 520.0 else 1)
+        self._sort_wall_candidates(wall_cands, hole_focus, wall_picks, chosen_strat, spawn_pos, zone_mode)
         wall_attempts = 0
         for w_cand in wall_cands:
             if len(wall_picks) >= wall_target_count or wall_attempts >= 28:
@@ -695,14 +821,15 @@ class TrapDirector:
                 plan_walls.pop()
                 rejected_count += 1
 
-        # Round 3: SpikeAgent (start with 1-2 spikes near spawn; pool unlocks more dynamically)
+        # Round 3: SpikeAgent (start with 1-2 spikes spread across the arena; pool unlocks more dynamically)
         init_spikes = 1 if self.level_number <= 1 else 2
         spike_target_count = min(init_spikes, len(self._get_all_dyn_spikes()))
         spike_cands = [dict(c) for c in candidates["spikes"]]
         self.rng.shuffle(spike_cands)
         for s_idx in range(spike_target_count):
-            self._sort_spike_candidates(spike_cands, hole_focus, wall_focus, spike_picks, chosen_strat, s_idx)
-            spike_cands.sort(key=lambda c: 0 if c["pos"].distance_to(spawn_pos) <= 520.0 else 1)
+            self._sort_spike_candidates(
+                spike_cands, hole_focus, wall_focus, spike_picks, chosen_strat, s_idx, spawn_pos, zone_mode
+            )
             spike_attempts = 0
             for s_cand in spike_cands:
                 if spike_attempts >= 22:
@@ -898,6 +1025,30 @@ class TrapDirector:
             ",".join(str(c) for c in self._prev_wall_cols),
             ",".join(str(c) for c in self._prev_spike_cols),
         )
+
+        # Persist rolling placement history across attempts & restarts
+        for h in hole_picks:
+            self._recent_holes.append([int(h["col"]), int(h["row"])])
+        for w in wall_picks:
+            self._recent_walls.append([int(w["col"]), int(math.floor(w["pos"].y / TILE_SIZE))])
+        for s in spike_picks:
+            self._recent_spikes.append([int(s["col"]), int(math.floor(s["pos"].y / TILE_SIZE))])
+        for bcoord in self._pending_button_spike_coords:
+            self._recent_spikes.append(list(bcoord))
+        self._pending_button_spike_coords = []
+
+        self._recent_holes = self._recent_holes[-RECENT_PLAN_HISTORY_CAP:]
+        self._recent_walls = self._recent_walls[-RECENT_PLAN_HISTORY_CAP:]
+        self._recent_spikes = self._recent_spikes[-RECENT_PLAN_HISTORY_CAP:]
+        self._recent_plats = self._recent_plats[-RECENT_PLAN_HISTORY_CAP:]
+        self._recent_stairs = self._recent_stairs[-RECENT_PLAN_HISTORY_CAP:]
+        level_mem["recent_plans"] = {
+            "holes": [list(p) for p in self._recent_holes],
+            "walls": [list(p) for p in self._recent_walls],
+            "spikes": [list(p) for p in self._recent_spikes],
+            "plats": [list(p) for p in self._recent_plats],
+            "stairs": [list(p) for p in self._recent_stairs],
+        }
 
         # 6. Assigned traps & agent relocation
         self._agent_assigned_traps = {
@@ -1229,7 +1380,7 @@ class TrapDirector:
                         ccx = (float(cs["lx"]) + float(cs["rx"])) * 0.5
                         if (
                             best_support_y - cy >= 45.0
-                            and 15.0 <= cy - sy <= 115.0
+                            and 15.0 <= cy - sy <= 135.0
                             and abs(ccx - scx) <= 220.0
                         ):
                             utility += 65.0
@@ -1311,11 +1462,26 @@ class TrapDirector:
         return True
 
     def _place_adaptive_platforms_and_stairs(self) -> None:
+        surfaces, reachable, placed_plats, placed_stairs = self._run_platform_stair_placement(
+            use_variety=True
+        )
+        if not all(r for r, s in zip(reachable, surfaces) if s["is_base"]):
+            surfaces, reachable, placed_plats, placed_stairs = self._run_platform_stair_placement(
+                use_variety=False
+            )
+        self._recent_plats.extend(placed_plats)
+        self._recent_stairs.extend(placed_stairs)
+
+    def _run_platform_stair_placement(
+        self, use_variety: bool
+    ) -> tuple[list[dict[str, Any]], list[bool], list[list[int]], list[list[int]]]:
         spawn_pos = self.player.spawn_position
         surfaces = self._get_base_surfaces()
         reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)
         gear_reached = self._compute_gear_reachability(surfaces, reachable)
         placed_rects: list[RectF] = []
+        placed_plats: list[list[int]] = []
+        placed_stairs: list[list[int]] = []
         self._stair_support_y.clear()
 
         intensity = self._get_level_intensity()
@@ -1366,7 +1532,16 @@ class TrapDirector:
                         [cand_surf], surfaces, reachable, gear_reached, highest_top
                     )
                     if score > 0.0:
-                        scored_cands.append((score + self.rng.uniform(0.0, 8.0), cand, chosen_range))
+                        jitter = 0.0
+                        rec_pen = 0.0
+                        if use_variety:
+                            p_col = int(cand.x // TILE_SIZE)
+                            p_row = int(cand.y // TILE_SIZE)
+                            for age, pair in enumerate(reversed(self._recent_plats)):
+                                if abs(p_col - pair[0]) <= 2 and abs(p_row - pair[1]) <= 2:
+                                    rec_pen -= 22.0 / (1.0 + 0.6 * age)
+                            jitter = self.rng.uniform(0.0, 16.0)
+                        scored_cands.append((score + rec_pen + jitter, cand, chosen_range))
 
             scored_cands.sort(key=lambda item: item[0], reverse=True)
             other_rects = self._collect_platform_and_stair_rects()
@@ -1391,6 +1566,7 @@ class TrapDirector:
                         22.0 + rv.y * 2.0,
                     )
                     placed_rects.append(swept)
+                    placed_plats.append([int(cand.x // TILE_SIZE), int(cand.y // TILE_SIZE)])
                     surfaces.append(
                         {"lx": cand.x - 40.0, "rx": cand.x + 40.0, "y": cand.y - 11.0, "is_base": False}
                     )
@@ -1426,7 +1602,16 @@ class TrapDirector:
                     if score > 0.0:
                         if support_y - (cand.y - 17.0) <= 104.0:
                             score += 12.0
-                        scored_stairs.append((score + self.rng.uniform(0.0, 8.0), cand, support_y))
+                        jitter = 0.0
+                        rec_pen = 0.0
+                        if use_variety:
+                            st_col = int(cand.x // TILE_SIZE)
+                            st_row = int(cand.y // TILE_SIZE)
+                            for age, pair in enumerate(reversed(self._recent_stairs)):
+                                if abs(st_col - pair[0]) <= 2 and abs(st_row - pair[1]) <= 2:
+                                    rec_pen -= 22.0 / (1.0 + 0.6 * age)
+                            jitter = self.rng.uniform(0.0, 16.0)
+                        scored_stairs.append((score + rec_pen + jitter, cand, support_y))
 
             scored_stairs.sort(key=lambda item: item[0], reverse=True)
             other_rects = self._collect_platform_and_stair_rects()
@@ -1442,12 +1627,15 @@ class TrapDirector:
                 if self._is_stair_solvable_across_configs(st, other_rects):
                     self._stair_support_y[id(st)] = support_y
                     placed_rects.append(RectF(cand.x - 72.0, cand.y - 49.0, 148.0, 82.0))
+                    placed_stairs.append([int(cand.x // TILE_SIZE), int(cand.y // TILE_SIZE)])
                     surfaces.extend(self._get_stair_surfaces_at(cand))
                     reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)
                     gear_reached = self._compute_gear_reachability(surfaces, reachable)
                     break
                 st.visible = False
                 st.configure_and_reset(Vec2(-400.0, -400.0), "unused")
+
+        return surfaces, reachable, placed_plats, placed_stairs
 
     def _get_stair_surfaces_at(self, center: Vec2) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -1824,20 +2012,59 @@ class TrapDirector:
             return True
         if any(pos.distance_to(bw.home_position) < 85.0 for bw in self._button_walls):
             return True
-        if any(pos.distance_to(bs.position) < 75.0 for bs in self._button_spikes):
+        if any(bs.always_extended and pos.distance_to(bs.position) < 75.0 for bs in self._button_spikes):
             return True
         return False
 
-    def _sort_hole_candidates(self, cands: list[dict[str, Any]], existing: list[dict[str, Any]]) -> None:
+    @staticmethod
+    def _recency_penalty(
+        col: int, row: int, history: list[list[int]], col_radius: int = 2
+    ) -> float:
+        pen = 0.0
+        for age, pair in enumerate(reversed(history)):
+            hc, hr = int(pair[0]), int(pair[1])
+            decay = 1.0 + 0.55 * float(age)
+            if abs(col - hc) <= 1 and abs(row - hr) <= 1:
+                pen -= 11.0 / decay
+            elif abs(col - hc) <= col_radius:
+                pen -= 6.5 / decay
+        return max(-18.0, pen)
+
+    @staticmethod
+    def _zone_bonus(pos: Vec2, spawn_pos: Vec2, zone_mode: str) -> float:
+        d = pos.distance_to(spawn_pos)
+        if zone_mode == "early":
+            return 1.6 if 160.0 <= d <= 560.0 else 0.0
+        if zone_mode == "mid":
+            return 1.8 if 340.0 <= d <= 860.0 else 0.0
+        if zone_mode == "spread":
+            return 1.5 if 220.0 <= d <= 980.0 else 0.0
+        if zone_mode == "upper":
+            return 2.4 if pos.y < spawn_pos.y - 60.0 else 0.0
+        return 0.0
+
+    def _sort_hole_candidates(
+        self,
+        cands: list[dict[str, Any]],
+        existing: list[dict[str, Any]],
+        spawn_pos: Vec2,
+        zone_mode: str,
+    ) -> None:
         for c in cands:
-            c["_score"] = self._score_hole_candidate(c, existing)
+            c["_score"] = self._score_hole_candidate(c, existing, spawn_pos, zone_mode)
         cands.sort(key=lambda a: float(a["_score"]), reverse=True)
 
     def _sort_wall_candidates(
-        self, cands: list[dict[str, Any]], hole_focus: Vec2, existing: list[dict[str, Any]], strat: int
+        self,
+        cands: list[dict[str, Any]],
+        hole_focus: Vec2,
+        existing: list[dict[str, Any]],
+        strat: int,
+        spawn_pos: Vec2,
+        zone_mode: str,
     ) -> None:
         for c in cands:
-            c["_score"] = self._score_wall_candidate(c, hole_focus, existing, strat)
+            c["_score"] = self._score_wall_candidate(c, hole_focus, existing, strat, spawn_pos, zone_mode)
         cands.sort(key=lambda a: float(a["_score"]), reverse=True)
 
     def _sort_spike_candidates(
@@ -1848,20 +2075,35 @@ class TrapDirector:
         existing: list[dict[str, Any]],
         strat: int,
         s_idx: int,
+        spawn_pos: Vec2,
+        zone_mode: str,
     ) -> None:
         for c in cands:
-            c["_score"] = self._score_spike_candidate(c, hole_focus, wall_focus, existing, strat, s_idx)
+            c["_score"] = self._score_spike_candidate(
+                c, hole_focus, wall_focus, existing, strat, s_idx, spawn_pos, zone_mode
+            )
         cands.sort(key=lambda a: float(a["_score"]), reverse=True)
 
-    def _score_hole_candidate(self, h: dict[str, Any], existing: list[dict[str, Any]]) -> float:
-        s = self.rng.uniform(0.0, 2.5)
+    def _score_hole_candidate(
+        self,
+        h: dict[str, Any],
+        existing: list[dict[str, Any]],
+        spawn_pos: Vec2,
+        zone_mode: str,
+    ) -> float:
+        s = self.rng.uniform(0.0, 6.0)
         if h["carve"]:
-            s += 2.2
+            s += 0.9
         h_col = int(h["col"])
+        h_row = int(h["row"])
         h_pos: Vec2 = h["pos"]
-        for pc in self._prev_hole_cols:
-            if abs(h_col - pc) <= 2:
-                s -= 6.0
+        s += self._zone_bonus(h_pos, spawn_pos, zone_mode)
+        if self._recent_holes:
+            s += self._recency_penalty(h_col, h_row, self._recent_holes, col_radius=2)
+        else:
+            for pc in self._prev_hole_cols:
+                if abs(h_col - pc) <= 2:
+                    s -= 6.0
         if existing:
             ex_pos: Vec2 = existing[0]["pos"]
             if abs(h_pos.x - ex_pos.x) > 260.0:
@@ -1869,24 +2111,35 @@ class TrapDirector:
         return s
 
     def _score_wall_candidate(
-        self, w: dict[str, Any], hole_focus: Vec2, existing: list[dict[str, Any]], strat: int
+        self,
+        w: dict[str, Any],
+        hole_focus: Vec2,
+        existing: list[dict[str, Any]],
+        strat: int,
+        spawn_pos: Vec2,
+        zone_mode: str,
     ) -> float:
-        s = self.rng.uniform(0.0, 2.0)
+        s = self.rng.uniform(0.0, 5.5)
         w_col = int(w["col"])
         w_pos: Vec2 = w["pos"]
+        w_row = int(math.floor(w_pos.y / TILE_SIZE))
         w_move: Vec2 = w["move_offset"]
-        for pc in self._prev_wall_cols:
-            if abs(w_col - pc) <= 2:
-                s -= 6.0
+        s += self._zone_bonus(w_pos, spawn_pos, zone_mode)
+        if self._recent_walls:
+            s += self._recency_penalty(w_col, w_row, self._recent_walls, col_radius=2)
+        else:
+            for pc in self._prev_wall_cols:
+                if abs(w_col - pc) <= 2:
+                    s -= 6.0
         if hole_focus != Vec2(0.0, 0.0) and not existing:
             dx = w_pos.x - hole_focus.x
             dy = abs(w_pos.y - hole_focus.y)
             if strat in (0, 1, 2) and 60.0 <= dx <= 185.0 and dy < 120.0:
-                s += 4.5
+                s += 2.4
             elif strat == 2 and abs(dx) <= 100.0 and w_move.y > 0.0:
-                s += 4.0
+                s += 2.2
         if self.gravity_on_laugh and w_move.y > 0.0:
-            s += 2.5
+            s += 1.8
         return s
 
     def _score_spike_candidate(
@@ -1897,32 +2150,41 @@ class TrapDirector:
         existing: list[dict[str, Any]],
         strat: int,
         s_idx: int,
+        spawn_pos: Vec2,
+        zone_mode: str,
     ) -> float:
-        s = self.rng.uniform(0.0, 2.2)
+        s = self.rng.uniform(0.0, 5.8)
         sp_col = int(sp["col"])
         sp_pos: Vec2 = sp["pos"]
+        sp_row = int(math.floor(sp_pos.y / TILE_SIZE))
         sp_dir = int(sp["dir"])
-        for pc in self._prev_spike_cols:
-            if abs(sp_col - pc) <= 1:
-                s -= 5.5
+        s += self._zone_bonus(sp_pos, spawn_pos, zone_mode)
+        if self._recent_spikes:
+            s += self._recency_penalty(sp_col, sp_row, self._recent_spikes, col_radius=1)
+        else:
+            for pc in self._prev_spike_cols:
+                if abs(sp_col - pc) <= 1:
+                    s -= 5.5
         if s_idx == 0:
             if wall_focus != Vec2(0.0, 0.0):
                 dx = sp_pos.x - wall_focus.x
                 dy = abs(sp_pos.y - wall_focus.y)
                 if strat == 0 and 65.0 <= dx <= 155.0 and dy < 110.0:
-                    s += 5.5
+                    s += 2.5
                 elif abs(dx) <= 130.0 and sp_dir == 1:
-                    s += 3.5
+                    s += 1.8
             if hole_focus != Vec2(0.0, 0.0):
                 hdx = sp_pos.x - hole_focus.x
                 if 55.0 <= abs(hdx) <= 130.0:
-                    s += 3.2
+                    s += 1.6
         if self.gravity_on_laugh and sp_dir == 1 and s_idx == 1:
-            s += 5.0
+            s += 3.0
         if existing:
             min_d = min(sp_pos.distance_to(ex["pos"]) for ex in existing)
-            if min_d > 220.0:
-                s += 1.8
+            if min_d > 260.0:
+                s += 2.8
+            elif min_d > 220.0:
+                s += 1.4
         return s
 
     @staticmethod
@@ -2449,7 +2711,9 @@ class TrapDirector:
                     continue
 
             ahead_bonus = 60.0 if (c_pos.x - p_pos.x) * dir_x > 25.0 else 0.0
-            sc = ahead_bonus - d_pred + self.rng.uniform(0.0, 18.0)
+            c_col = int(raw["col"])
+            rec_pen = -40.0 if c_col in self._recent_reloc_cols[-3:] else 0.0
+            sc = ahead_bonus + rec_pen - d_pred + self.rng.uniform(0.0, 65.0)
             scored.append((sc, raw))
 
         if not scored:
@@ -2558,6 +2822,8 @@ class TrapDirector:
                 self._notify_agent_taunt(AgentType.HOLE, "surprise", new_cand["pos"])
 
             self._sync_active_plans()
+            self._recent_reloc_cols.append(int(new_cand["col"]))
+            self._recent_reloc_cols = self._recent_reloc_cols[-6:]
             if best_kind == "hole":
                 self._baked_arena_dirty = True
             self._coord_approved += 1

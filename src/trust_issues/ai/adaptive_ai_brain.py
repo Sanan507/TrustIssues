@@ -15,6 +15,33 @@ from ..math_utils import Vec2, clamp, clampi, signf
 from .player_predictor import PlayerPredictor
 
 WALL_FITNESS_HISTORY_CAP = 16
+RECENT_PLAN_HISTORY_CAP = 6
+_RECENT_PLAN_KEYS = ("holes", "walls", "spikes", "plats", "stairs")
+
+
+def _sanitize_recent_plans(raw: Any) -> dict[str, list[list[int]]]:
+    cleaned: dict[str, list[list[int]]] = {k: [] for k in _RECENT_PLAN_KEYS}
+    if not isinstance(raw, dict):
+        return cleaned
+    for k in _RECENT_PLAN_KEYS:
+        items = raw.get(k)
+        if not isinstance(items, list):
+            continue
+        out: list[list[int]] = []
+        for pair in items:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                c_raw, r_raw = pair[0], pair[1]
+                if (
+                    isinstance(c_raw, (int, float))
+                    and not isinstance(c_raw, bool)
+                    and isinstance(r_raw, (int, float))
+                    and not isinstance(r_raw, bool)
+                    and math.isfinite(float(c_raw))
+                    and math.isfinite(float(r_raw))
+                ):
+                    out.append([clampi(int(c_raw), 0, 40), clampi(int(r_raw), 0, 25)])
+        cleaned[k] = out[-RECENT_PLAN_HISTORY_CAP:]
+    return cleaned
 
 
 def _safe_float(val: Any, fallback: float, lo: float, hi: float) -> float:
@@ -154,9 +181,17 @@ class AdaptiveAIBrain:
                 "wall_best_fitness": 0.5,
                 "wall_fitness_history": [0.5],
                 "total_attempts": 0,
+                "recent_plans": _sanitize_recent_plans(None),
             }
-        elif "wall_fitness_history" not in mem[key] or not isinstance(mem[key]["wall_fitness_history"], list):
-            mem[key]["wall_fitness_history"] = [float(mem[key].get("wall_best_fitness", 0.5))]
+        else:
+            if "wall_fitness_history" not in mem[key] or not isinstance(
+                mem[key]["wall_fitness_history"], list
+            ):
+                mem[key]["wall_fitness_history"] = [float(mem[key].get("wall_best_fitness", 0.5))]
+            if "recent_plans" not in mem[key] or not isinstance(mem[key]["recent_plans"], dict):
+                mem[key]["recent_plans"] = _sanitize_recent_plans(mem[key].get("recent_plans"))
+            else:
+                mem[key]["recent_plans"] = _sanitize_recent_plans(mem[key]["recent_plans"])
         return mem[key]
 
     # ------------------------------------------------------------------
@@ -548,6 +583,7 @@ def sanitize_ai_memory(raw: Any) -> dict[str, dict[str, Any]]:
             "wall_best_fitness": wall_best_fitness,
             "wall_fitness_history": history,
             "total_attempts": _safe_int(entry.get("total_attempts"), 0, 0, 1_000_000),
+            "recent_plans": _sanitize_recent_plans(entry.get("recent_plans")),
         }
 
     return cleaned
