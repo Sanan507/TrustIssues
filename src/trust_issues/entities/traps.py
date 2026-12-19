@@ -176,18 +176,34 @@ class TrapFloor:
                 self._visual_offset = Vec2(0.0, 0.0)
                 self._modulate = (255, 255, 255, 255)
 
-    def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
+    def render(
+        self,
+        surface: pygame.Surface,
+        assets: AssetManager,
+        tile_tint: tuple[int, int, int, int] = (255, 255, 255, 255),
+        accent_rgb: tuple[int, int, int] | None = None,
+    ) -> None:
         if not self.visible or self._modulate[3] <= 2:
             return
         tile = assets.get_scaled("sprites/tile_block.png", 40, 40)
-        if self._modulate != (255, 255, 255, 255):
-            tile = assets.tint_surface(tile, self._modulate)
+        combined_tint = (
+            (tile_tint[0] * self._modulate[0]) // 255,
+            (tile_tint[1] * self._modulate[1]) // 255,
+            (tile_tint[2] * self._modulate[2]) // 255,
+            (tile_tint[3] * self._modulate[3]) // 255,
+        )
+        if combined_tint != (255, 255, 255, 255):
+            tile = assets.tint_surface(tile, combined_tint)
         w = float(max(1, self.width_tiles)) * 40.0
         for r in range(max(1, self.depth_tiles)):
             for c in range(max(1, self.width_tiles)):
                 x = self.position.x + float(c) * 40.0 - w * 0.5 + self._visual_offset.x
                 y = self.position.y - 20.0 + float(r) * 40.0 + self._visual_offset.y
-                surface.blit(tile, (int(round(x)), int(round(y))))
+                ix = int(round(x))
+                iy = int(round(y))
+                surface.blit(tile, (ix, iy))
+                if r == 0 and accent_rgb is not None and self.state in ("SOLID", "TELEGRAPH"):
+                    pygame.draw.line(surface, accent_rgb, (ix + 1, iy + 1), (ix + 38, iy + 1), 2)
 
 
 class TrapSpike:

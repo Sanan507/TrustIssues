@@ -401,7 +401,7 @@ def test_title_screen_keyboard_mouse_navigation_and_render() -> None:
 
     labels = ts.menu_labels()
     assert labels[0] == "PLAY"
-    stage_idx = labels.index("STAGE SELECT")
+    stage_idx = labels.index("STAGES")
     for _ in range(stage_idx):
         assert ts.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (640, 360)) is True
     assert ts._selected == stage_idx

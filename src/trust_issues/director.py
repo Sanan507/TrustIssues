@@ -3414,7 +3414,12 @@ class TrapDirector:
         target.blit(self._get_baked_arena(), (0, 0))
 
         for fl in self.floors:
-            fl.render(target, self.assets)
+            fl.render(
+                target,
+                self.assets,
+                tile_tint=self.theme.tile_tint,
+                accent_rgb=self.theme.tile_accent_rgb,
+            )
         for wl in self.walls:
             wl.render(target, self.assets)
         for pl in self.platforms:

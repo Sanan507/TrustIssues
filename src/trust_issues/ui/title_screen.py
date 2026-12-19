@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, Callable
 
 import pygame
 
-from ..config import GEARS_PER_LEVEL, NUM_LEVELS, VIEWPORT_H, VIEWPORT_W
+from ..config import NUM_LEVELS, VIEWPORT_H, VIEWPORT_W
 from ..math_utils import clamp, lerpf
 from .screens import LevelSelectModal, SettingsModal
-from .widgets import Button, _get_vertical_gradient, draw_glass_panel
+from .widgets import _get_vertical_gradient
 
 if TYPE_CHECKING:
     from ..assets import AssetManager
@@ -167,21 +167,6 @@ class TitleScreen:
             get_fullscreen=get_fullscreen,
         )
 
-        self.settings_btn = Button(
-            pygame.Rect(VIEWPORT_W - 58, 18, 38, 38),
-            "",
-            self._open_settings,
-            style="glass",
-            font_size=14,
-        )
-        self.fullscreen_btn = Button(
-            pygame.Rect(VIEWPORT_W - 104, 18, 38, 38),
-            "",
-            self._toggle_fullscreen,
-            style="glass",
-            font_size=14,
-        )
-
         # Lazily built caches (zero per-pixel loops during rendering)
         self._bg_cache: pygame.Surface | None = None
         self._grade_cache: pygame.Surface | None = None
@@ -237,7 +222,7 @@ class TitleScreen:
             items.append(("PLAY", self._click_play, "primary"))
         items.extend(
             [
-                ("STAGE SELECT", self._open_levels, "normal"),
+                ("STAGES", self._open_levels, "normal"),
                 ("STORY", self._click_story, "normal"),
                 ("SETTINGS", self._open_settings, "normal"),
                 ("QUIT", self._click_exit, "danger"),
@@ -315,10 +300,6 @@ class TitleScreen:
 
         self._mouse = mouse_pos
 
-        for btn in (self.fullscreen_btn, self.settings_btn):
-            if btn.handle_event(event, mouse_pos):
-                return True
-
         if event.type == pygame.KEYDOWN:
             if event.key in (pygame.K_UP, pygame.K_w):
                 self._move(-1)
@@ -395,9 +376,6 @@ class TitleScreen:
                 p["x"] = float(VIEWPORT_W) + 16.0
             elif float(p["x"]) > float(VIEWPORT_W) + 20.0:
                 p["x"] = -16.0
-
-        for btn in (self.fullscreen_btn, self.settings_btn):
-            btn.update_hover(mouse_pos)
 
     # ------------------------------------------------------------------
     # Lazy surface cache builders
@@ -808,116 +786,12 @@ class TitleScreen:
                 cap.set_alpha(alpha)
                 surface.blit(cap, (x + 2, lbl_y + 15))
 
-    def _render_progress_widget(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        k = _ease_out_cubic((self._intro_t - 0.85) / 0.45)
-        if k <= 0.01:
-            return
-        rect = pygame.Rect(VIEWPORT_W - 332, VIEWPORT_H - 118, 300, 86)
-        panel = pygame.Surface((rect.w + 24, rect.h + 24), pygame.SRCALPHA)
-        local = pygame.Rect(12, 10, rect.w, rect.h)
-        draw_glass_panel(
-            panel,
-            local,
-            bg_rgba=(14, 18, 28, 205),
-            border_rgba=(214, 172, 74, 210),
-            radius=10,
-            top_accent=True,
-        )
-
-        f_eye = assets.get_font("display", 12)
-        f_big = assets.get_font("display", 20)
-        f_num = assets.get_font("mono", 14)
-
-        eye = _render_tracked_text(f_eye, "EXPEDITION", (232, 190, 96), tracking=2)
-        panel.blit(eye, (local.x + 18, local.y + 13))
-
-        stage_n = self._continue_stage if self._has_save else 1
-        st_lbl = f_big.render(f"Stage {stage_n}/{NUM_LEVELS}", True, (248, 240, 222))
-        panel.blit(st_lbl, (local.x + 18, local.y + 29))
-
-        # Gear counter on the right
-        gears_have = self.game_state.get_total_banked_gears()
-        gears_max = NUM_LEVELS * GEARS_PER_LEVEL
-        gear_sp = assets.get_scaled("sprites/golden_gear.png", 18, 18)
-        g_txt = f_num.render(f"{gears_have}/{gears_max}", True, (244, 212, 122))
-        panel.blit(g_txt, (local.right - 18 - g_txt.get_width(), local.y + 32))
-        panel.blit(gear_sp, (local.right - 24 - g_txt.get_width() - 18, local.y + 33))
-
-        # 6 stage completion pips
-        pip_y = local.y + 62
-        pip_gap = 6
-        pip_w = (local.w - 36 - pip_gap * (NUM_LEVELS - 1)) // NUM_LEVELS
-        for i in range(1, NUM_LEVELS + 1):
-            px = local.x + 18 + (i - 1) * (pip_w + pip_gap)
-            pr = pygame.Rect(px, pip_y, pip_w, 8)
-            completed = bool(self.game_state.get_level_stat(i).get("completed", False))
-            unlocked = i <= self.game_state.unlocked_level
-            if completed:
-                pygame.draw.rect(panel, (242, 198, 86), pr, border_radius=3)
-                pygame.draw.line(panel, (255, 242, 190), (pr.x + 2, pr.y + 1), (pr.right - 3, pr.y + 1))
-            elif unlocked:
-                pygame.draw.rect(panel, (46, 54, 72), pr, border_radius=3)
-                pygame.draw.rect(panel, (214, 174, 80), pr, width=1, border_radius=3)
-            else:
-                pygame.draw.rect(panel, (30, 34, 46), pr, border_radius=3)
-                pygame.draw.rect(panel, (66, 74, 92), pr, width=1, border_radius=3)
-
-        panel.set_alpha(int(255 * k))
-        dy = int(round((1.0 - k) * 14.0))
-        surface.blit(panel, (rect.x - 12, rect.y - 10 + dy))
-
     def _render_footer(self, surface: pygame.Surface, assets: AssetManager) -> None:
         k = _ease_out_cubic((self._intro_t - 0.85) / 0.45)
         if k <= 0.01:
             return
         strip = pygame.Surface((VIEWPORT_W, 44), pygame.SRCALPHA)
-        f_chip = assets.get_font("mono", 11)
-        f_hint = assets.get_font("body", 13)
         f_ver = assets.get_font("mono", 12)
-        fg = (176, 186, 206)
-        border = (128, 140, 164, 185)
-        chip_bg = (16, 22, 34, 185)
-
-        x = 34
-        cy = 20
-
-        def draw_chip_box(cw: int, ch: int = 20) -> pygame.Rect:
-            r = pygame.Rect(x, cy - ch // 2, cw, ch)
-            pygame.draw.rect(strip, chip_bg, r, border_radius=4)
-            pygame.draw.rect(strip, border, r, width=1, border_radius=4)
-            return r
-
-        # Up / Down arrow chips drawn with polygons
-        up_r = draw_chip_box(22)
-        ucx, ucy = up_r.center
-        pygame.draw.polygon(strip, fg, [(ucx, ucy - 4), (ucx - 4, ucy + 3), (ucx + 4, ucy + 3)])
-        x += 26
-        dn_r = draw_chip_box(22)
-        dcx, dcy = dn_r.center
-        pygame.draw.polygon(strip, fg, [(dcx, dcy + 4), (dcx - 4, dcy - 3), (dcx + 4, dcy - 3)])
-        x += 29
-        nav = f_hint.render("Navigate", True, fg)
-        strip.blit(nav, nav.get_rect(midleft=(x, cy)))
-        x += nav.get_width() + 24
-
-        # ENTER chip
-        ent_txt = f_chip.render("ENTER", True, (226, 232, 244))
-        ent_w = ent_txt.get_width() + 14
-        ent_r = draw_chip_box(ent_w)
-        strip.blit(ent_txt, ent_txt.get_rect(center=ent_r.center))
-        x += ent_w + 7
-        sel = f_hint.render("Select", True, fg)
-        strip.blit(sel, sel.get_rect(midleft=(x, cy)))
-        x += sel.get_width() + 24
-
-        # F11 chip
-        f11_txt = f_chip.render("F11", True, (226, 232, 244))
-        f11_w = f11_txt.get_width() + 14
-        f11_r = draw_chip_box(f11_w)
-        strip.blit(f11_txt, f11_txt.get_rect(center=f11_r.center))
-        x += f11_w + 7
-        fs_lbl = f_hint.render("Fullscreen", True, fg)
-        strip.blit(fs_lbl, fs_lbl.get_rect(midleft=(x, cy)))
 
         # Version right-aligned
         ver = f_ver.render("v0.1.0", True, (132, 144, 166))
@@ -926,43 +800,13 @@ class TitleScreen:
         strip.set_alpha(int(255 * k))
         surface.blit(strip, (0, VIEWPORT_H - 44))
 
-    def _render_top_icons(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        f_btn = assets.get_font("display", 14)
-        self.fullscreen_btn.render(surface, f_btn)
-        fr = self.fullscreen_btn.rect
-        fc = (242, 206, 98) if self.fullscreen_btn.hovered else (206, 214, 228)
-        cx_f, cy_f = fr.center
-        is_fs = bool(self._get_fullscreen()) if self._get_fullscreen is not None else False
-        off = 8
-        arm = 4
-        for sx in (-1, 1):
-            for sy in (-1, 1):
-                px_f = cx_f + sx * off
-                py_f = cy_f + sy * off
-                if is_fs:
-                    cx_in = px_f - sx * arm
-                    cy_in = py_f - sy * arm
-                    pygame.draw.line(surface, fc, (cx_in, cy_in), (cx_in, py_f - sy), 2)
-                    pygame.draw.line(surface, fc, (cx_in, cy_in), (px_f - sx, cy_in), 2)
-                else:
-                    pygame.draw.line(surface, fc, (px_f, py_f), (px_f - sx * arm, py_f), 2)
-                    pygame.draw.line(surface, fc, (px_f, py_f), (px_f, py_f - sy * arm), 2)
-
-        self.settings_btn.render(surface, f_btn)
-        gear_sp = assets.get_scaled("sprites/golden_gear.png", 20, 20)
-        if self.settings_btn.hovered:
-            gear_sp = pygame.transform.rotate(gear_sp, self._t * 75.0)
-        surface.blit(gear_sp, gear_sp.get_rect(center=self.settings_btn.rect.center))
-
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         self._render_background(surface, assets)
         self._render_particles(surface)
         self._render_hero_scene(surface, assets)
         self._render_logo(surface, assets)
         self._render_menu(surface, assets)
-        self._render_progress_widget(surface, assets)
         self._render_footer(surface, assets)
-        self._render_top_icons(surface, assets)
 
         # Fade in from black during opening intro
         if self._intro_t < 0.9:
