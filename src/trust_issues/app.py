@@ -337,6 +337,7 @@ class TrustIssuesApp:
                 old_surf,
                 on_swap=_swap,
                 on_done=lambda: setattr(self.game_state, "is_transitioning", False),
+                reduce_flash=bool(getattr(self.game_state, "reduce_flash_enabled", False)),
             )
         else:
             _swap()
@@ -365,6 +366,7 @@ class TrustIssuesApp:
             old_surf,
             on_swap=_finish_respawn,
             on_done=_finish_transition,
+            reduce_flash=bool(getattr(self.game_state, "reduce_flash_enabled", False)),
         )
         self.audio.set_sfx_muted(True)
 
@@ -583,13 +585,17 @@ class TrustIssuesApp:
             elif self.shatter.active or self.zoom_transition.active:
                 self._clear_input_latches()
 
-            if self.hud is not None:
-                dismiss = abs(move) > 0.1 or jump_just_pressed or dash_just_pressed
-                self.hud.update(dt, mpos, dismiss)
-                self.game_state.stage_intro_active = bool(getattr(self.hud, "is_intro_active", False))
-            self.debug_overlay.update(mpos)
+            if not self.shatter.active:
+                if self.hud is not None:
+                    dismiss = abs(move) > 0.1 or jump_just_pressed or dash_just_pressed
+                    self.hud.update(dt, mpos, dismiss)
+                    self.game_state.stage_intro_active = bool(getattr(self.hud, "is_intro_active", False))
+                self.debug_overlay.update(mpos)
 
     def render_to_canvas(self, include_shatter: bool = True) -> pygame.Surface:
+        if include_shatter and self.shatter.covers_screen:
+            self.shatter.render(self.canvas)
+            return self.canvas
         self.canvas.fill((20, 25, 36))
         if self.mode == "title":
             self.title_screen.render(self.canvas, self.assets)

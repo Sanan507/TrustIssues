@@ -87,6 +87,7 @@ class LevelSolvabilityChecker:
             idle_walls.extend(extra_solid_rects)
             shifted_walls.extend(extra_solid_rects)
 
+        walls_identical = idle_walls == shifted_walls
         res_idle = cls._search_path(effective_solid, idle_walls, spike_rects, spawn_pos, goal_positions, 1)
         if not res_idle["solvable"]:
             return {
@@ -96,17 +97,21 @@ class LevelSolvabilityChecker:
                 "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
             }
 
-        res_shifted = cls._search_path(
-            effective_solid, shifted_walls, spike_rects, spawn_pos, goal_positions, 1
-        )
-        total_nodes = int(res_idle["nodes_explored"]) + int(res_shifted["nodes_explored"])
-        if not res_shifted["solvable"]:
-            return {
-                "solvable": False,
-                "path_points": [],
-                "nodes_explored": total_nodes,
-                "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-            }
+        if walls_identical:
+            res_shifted = res_idle
+            total_nodes = int(res_idle["nodes_explored"])
+        else:
+            res_shifted = cls._search_path(
+                effective_solid, shifted_walls, spike_rects, spawn_pos, goal_positions, 1
+            )
+            total_nodes = int(res_idle["nodes_explored"]) + int(res_shifted["nodes_explored"])
+            if not res_shifted["solvable"]:
+                return {
+                    "solvable": False,
+                    "path_points": [],
+                    "nodes_explored": total_nodes,
+                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                }
 
         inverted_pts: list[Vec2] = []
         if check_inverted_ceiling:
@@ -121,16 +126,21 @@ class LevelSolvabilityChecker:
                     "nodes_explored": total_nodes,
                     "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
                 }
-            res_cs = cls._search_path(
-                effective_solid, shifted_walls, spike_rects, ceil_spawn, goal_positions, -1
-            )
-            if not res_cs["solvable"]:
-                return {
-                    "solvable": False,
-                    "path_points": [],
-                    "nodes_explored": total_nodes,
-                    "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
-                }
+            if walls_identical:
+                res_cs = res_ci
+                total_nodes += int(res_ci["nodes_explored"])
+            else:
+                res_cs = cls._search_path(
+                    effective_solid, shifted_walls, spike_rects, ceil_spawn, goal_positions, -1
+                )
+                total_nodes += int(res_ci["nodes_explored"]) + int(res_cs["nodes_explored"])
+                if not res_cs["solvable"]:
+                    return {
+                        "solvable": False,
+                        "path_points": [],
+                        "nodes_explored": total_nodes,
+                        "elapsed_ms": (time.perf_counter() - t0) * 1000.0,
+                    }
             inverted_pts = list(res_cs["path_points"])
 
         out: dict[str, Any] = {
@@ -290,7 +300,7 @@ class LevelSolvabilityChecker:
                         parent_map[next_cell] = cur
                         ng = cur_g + TILE_SIZE
                         g_score[next_cell] = ng
-                        nf = ng + cls._cell_to_feet(next_cell, gravity_dir).distance_to(primary_goal)
+                        nf = ng + 2.2 * cls._cell_to_feet(next_cell, gravity_dir).distance_to(primary_goal)
                         counter += 1
                         heapq.heappush(open_heap, (nf, counter, next_cell))
 
@@ -309,6 +319,11 @@ class LevelSolvabilityChecker:
             )
 
             for preset in ARC_PRESETS:
+                if preset.y == 0.0:
+                    if preset.x > 0.0 and not right_edge_open:
+                        continue
+                    if preset.x < 0.0 and not left_edge_open:
+                        continue
                 start_points = [cur_feet]
                 if preset.x < 0.0 and left_edge_open:
                     ex = cx - 16.0
@@ -353,7 +368,7 @@ class LevelSolvabilityChecker:
                         land_feet = cls._cell_to_feet(landed, gravity_dir)
                         ng = cur_g + cur_feet.distance_to(land_feet)
                         g_score[landed] = ng
-                        nf = ng + land_feet.distance_to(primary_goal)
+                        nf = ng + 2.2 * land_feet.distance_to(primary_goal)
                         counter += 1
                         heapq.heappush(open_heap, (nf, counter, landed))
 
@@ -396,35 +411,117 @@ class LevelSolvabilityChecker:
     ) -> tuple[int, int]:
         g_step = GRAVITY_ACCEL * float(gravity_dir) * SIM_DT
         g_pos = gravity_dir > 0
-        for _ in range(MAX_ARC_STEPS):
+        dx = vx * SIM_DT
+        half_w = PLAYER_HALF_W
+        p_h = PLAYER_HEIGHT
+        inv_tile = 1.0 / TILE_SIZE
+        cols = COLS
+        cols_m1 = COLS - 1
+        rows_m1 = ROWS - 1
+        max_fall = MAX_FALL_SPEED
+        has_walls = bool(wall_boxes)
+        has_spikes = bool(spike_boxes)
+        has_goals = bool(goal_boxes)
+        max_steps = MAX_ARC_STEPS
+
+        for _ in range(max_steps):
             vy += g_step
             if g_pos:
-                if vy > MAX_FALL_SPEED:
-                    vy = MAX_FALL_SPEED
-            elif vy < -MAX_FALL_SPEED:
-                vy = -MAX_FALL_SPEED
+                if vy > max_fall:
+                    vy = max_fall
+            elif vy < -max_fall:
+                vy = -max_fall
 
-            next_x = px + vx * SIM_DT
-            by0 = py - PLAYER_HEIGHT if g_pos else py + 1.0
-            by1 = py - 1.0 if g_pos else py + PLAYER_HEIGHT
-            if not cls._hits_solid_fast(
-                solid_grid, wall_boxes, next_x - PLAYER_HALF_W, by0, next_x + PLAYER_HALF_W, by1
-            ):
+            next_x = px + dx
+            if g_pos:
+                by0 = py - p_h
+                by1 = py - 1.0
+            else:
+                by0 = py + 1.0
+                by1 = py + p_h
+
+            # Inline horizontal solid check
+            x0 = next_x - half_w
+            x1 = next_x + half_w
+            c0 = int(x0 * inv_tile)
+            c1 = int((x1 - 0.1) * inv_tile)
+            r0 = int(by0 * inv_tile)
+            r1 = int((by1 - 0.1) * inv_tile)
+            if c0 < 0:
+                c0 = 0
+            if c1 > cols_m1:
+                c1 = cols_m1
+            if r0 < 0:
+                r0 = 0
+            if r1 > rows_m1:
+                r1 = rows_m1
+            hit_x = False
+            for r in range(r0, r1 + 1):
+                row_off = r * cols
+                for c in range(c0, c1 + 1):
+                    if solid_grid[row_off + c]:
+                        hit_x = True
+                        break
+                if hit_x:
+                    break
+            if not hit_x and has_walls:
+                for wx0, wy0, wx1, wy1 in wall_boxes:
+                    if x0 < wx1 and x1 > wx0 and by0 < wy1 and by1 > wy0:
+                        hit_x = True
+                        break
+            if not hit_x:
                 px = next_x
 
-            bx0 = px - PLAYER_HALF_W
-            bx1 = px + PLAYER_HALF_W
-            if cls._hits_boxes_fast(spike_boxes, bx0, by0, bx1, by1):
-                return (-1, -1)
-            if cls._hits_boxes_fast(goal_boxes, bx0, by0, bx1, by1):
-                return (-999, -999)
+            bx0 = px - half_w
+            bx1 = px + half_w
+            if has_spikes:
+                for sx0, sy0, sx1, sy1 in spike_boxes:
+                    if bx0 < sx1 and bx1 > sx0 and by0 < sy1 and by1 > sy0:
+                        return (-1, -1)
+            if has_goals:
+                for gx0, gy0, gx1, gy1 in goal_boxes:
+                    if bx0 < gx1 and bx1 > gx0 and by0 < gy1 and by1 > gy0:
+                        return (-999, -999)
 
             prev_y = py
             next_y = py + vy * SIM_DT
-            nby0 = next_y - PLAYER_HEIGHT if g_pos else next_y + 1.0
-            nby1 = next_y - 1.0 if g_pos else next_y + PLAYER_HEIGHT
-            if cls._hits_solid_fast(solid_grid, wall_boxes, bx0, nby0, bx1, nby1):
-                if vy * float(gravity_dir) >= 0.0:
+            if g_pos:
+                nby0 = next_y - p_h
+                nby1 = next_y - 1.0
+            else:
+                nby0 = next_y + 1.0
+                nby1 = next_y + p_h
+
+            # Inline vertical solid check
+            vc0 = int(bx0 * inv_tile)
+            vc1 = int((bx1 - 0.1) * inv_tile)
+            vr0 = int(nby0 * inv_tile)
+            vr1 = int((nby1 - 0.1) * inv_tile)
+            if vc0 < 0:
+                vc0 = 0
+            if vc1 > cols_m1:
+                vc1 = cols_m1
+            if vr0 < 0:
+                vr0 = 0
+            if vr1 > rows_m1:
+                vr1 = rows_m1
+            hit_y = False
+            for r in range(vr0, vr1 + 1):
+                row_off = r * cols
+                for c in range(vc0, vc1 + 1):
+                    if solid_grid[row_off + c]:
+                        hit_y = True
+                        break
+                if hit_y:
+                    break
+            if not hit_y and has_walls:
+                for wx0, wy0, wx1, wy1 in wall_boxes:
+                    if bx0 < wx1 and bx1 > wx0 and nby0 < wy1 and nby1 > wy0:
+                        hit_y = True
+                        break
+
+            if hit_y:
+                if (vy >= 0.0) if g_pos else (vy <= 0.0):
                     return cls._snap_landing_cell_fast(
                         solid_grid, wall_boxes, spike_boxes, px, prev_y, next_y, gravity_dir
                     )
@@ -435,12 +532,20 @@ class LevelSolvabilityChecker:
             if py > 735.0 or py < -40.0 or px < 20.0 or px > 1260.0:
                 return (-1, -1)
 
-            cby0 = py - PLAYER_HEIGHT if g_pos else py + 1.0
-            cby1 = py - 1.0 if g_pos else py + PLAYER_HEIGHT
-            if cls._hits_boxes_fast(spike_boxes, bx0, cby0, bx1, cby1):
-                return (-1, -1)
-            if cls._hits_boxes_fast(goal_boxes, bx0, cby0, bx1, cby1):
-                return (-999, -999)
+            if g_pos:
+                cby0 = py - p_h
+                cby1 = py - 1.0
+            else:
+                cby0 = py + 1.0
+                cby1 = py + p_h
+            if has_spikes:
+                for sx0, sy0, sx1, sy1 in spike_boxes:
+                    if bx0 < sx1 and bx1 > sx0 and cby0 < sy1 and cby1 > sy0:
+                        return (-1, -1)
+            if has_goals:
+                for gx0, gy0, gx1, gy1 in goal_boxes:
+                    if bx0 < gx1 and bx1 > gx0 and cby0 < gy1 and cby1 > gy0:
+                        return (-999, -999)
 
         return (-1, -1)
 
@@ -528,10 +633,11 @@ class LevelSolvabilityChecker:
         x1: float,
         y1: float,
     ) -> bool:
-        c0 = int(x0 // TILE_SIZE)
-        c1 = int((x1 - 0.1) // TILE_SIZE)
-        r0 = int(y0 // TILE_SIZE)
-        r1 = int((y1 - 0.1) // TILE_SIZE)
+        inv_tile = 1.0 / TILE_SIZE
+        c0 = int(x0 * inv_tile)
+        c1 = int((x1 - 0.1) * inv_tile)
+        r0 = int(y0 * inv_tile)
+        r1 = int((y1 - 0.1) * inv_tile)
         if c0 < 0:
             c0 = 0
         if c1 >= COLS:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from enum import IntEnum
 from typing import TYPE_CHECKING, Callable
 
@@ -80,6 +81,7 @@ class AgentSpeechBubble:
         self._scale: float = 1.0
         self._is_laugh: bool = False
         self._global_pos: Vec2 = Vec2(0.0, 0.0)
+        self._needs_measure: bool = False
 
     def show_bubble(
         self,
@@ -101,8 +103,10 @@ class AgentSpeechBubble:
 
         if font is not None:
             tw, th = font.size(text)
+            self._needs_measure = False
         else:
             tw, th = len(text) * 9, 18
+            self._needs_measure = True
         w = clamp(float(tw) + 28.0, 70.0, 244.0)
         h = max(float(th) + 12.0, 32.0)
         self._bubble_size = Vec2(w, h)
@@ -190,6 +194,11 @@ class AgentSpeechBubble:
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible or self._alpha <= 0.01:
             return
+        if self._needs_measure:
+            font_m = assets.get_font("display", self.FONT_SIZE)
+            tw, th = font_m.size(self.text)
+            self._bubble_size = Vec2(clamp(float(tw) + 28.0, 70.0, 244.0), max(float(th) + 12.0, 32.0))
+            self._needs_measure = False
         w = int(round(self._bubble_size.x * self._scale))
         h = int(round(self._bubble_size.y * self._scale))
         if w < 10 or h < 10:
@@ -356,7 +365,12 @@ class TrapAgent:
         if custom_accent is not None and custom_accent[2] > 204 and custom_accent[0] > 128:
             bg_tint = (38, 22, 54)
 
-        font = self.assets.get_font("display", AgentSpeechBubble.FONT_SIZE) if self.assets else None
+        is_main = threading.current_thread() is threading.main_thread()
+        font = (
+            self.assets.get_font("display", AgentSpeechBubble.FONT_SIZE)
+            if (self.assets and is_main)
+            else None
+        )
         self.speech_bubble.show_bubble(text, accent, duration, is_laugh, bg_tint, font)
         self._pop_t = 0.0
         return True

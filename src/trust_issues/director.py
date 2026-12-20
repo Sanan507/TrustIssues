@@ -245,6 +245,7 @@ class TrapDirector:
         self.predictor = PlayerPredictor()
         self.bot_player = BotPlayer()
         self.verified_path_points: list[Vec2] = []
+        self._verified_inverted_path_points: list[Vec2] = []
         self._bot_repath_cd: float = 0.0
 
         self._active_plan_holes: list[dict[str, Any]] = []
@@ -1017,6 +1018,7 @@ class TrapDirector:
         )
         self._path_verified = bool(path_res["solvable"])
         self.verified_path_points = list(path_res["path_points"])
+        self._verified_inverted_path_points = list(path_res.get("inverted_path_points", []))
         self._last_verify_ms = float(path_res["elapsed_ms"])
         self.predictor.reset(self.player.position)
         self.bot_player.set_path(self.verified_path_points)
@@ -1410,6 +1412,51 @@ class TrapDirector:
         comfort = 12.0 - abs(best_climb - 68.0) * 0.1
         return (utility + max(0.0, comfort), best_support_y)
 
+    def _build_verified_corridor_boxes(
+        self,
+        pts: list[Vec2] | None = None,
+        gravity_dir: int = 1,
+    ) -> list[tuple[float, float, float, float]]:
+        path = self.verified_path_points if pts is None else pts
+        pad_top = -115.0 if gravity_dir > 0 else -28.0
+        pad_bot = 28.0 if gravity_dir > 0 else 115.0
+        boxes: list[tuple[float, float, float, float]] = []
+        for i in range(len(path) - 1):
+            p0, p1 = path[i], path[i + 1]
+            boxes.append(
+                (
+                    min(p0.x, p1.x) - 34.0,
+                    min(p0.y, p1.y) + pad_top,
+                    max(p0.x, p1.x) + 34.0,
+                    max(p0.y, p1.y) + pad_bot,
+                )
+            )
+        return boxes
+
+    def _get_active_corridor_boxes(self) -> tuple[list[tuple[float, float, float, float]], ...] | None:
+        if not self._path_verified or not self.verified_path_points:
+            return None
+        if self.gravity_on_laugh:
+            if not self._verified_inverted_path_points:
+                return None
+            return (
+                self._build_verified_corridor_boxes(self.verified_path_points, 1),
+                self._build_verified_corridor_boxes(self._verified_inverted_path_points, -1),
+            )
+        return (self._build_verified_corridor_boxes(self.verified_path_points, 1),)
+
+    @staticmethod
+    def _rects_clear_of_corridor(
+        rects: list[RectF],
+        corridor_boxes: list[tuple[float, float, float, float]],
+    ) -> bool:
+        for r in rects:
+            rx0, ry0, rx1, ry1 = r.x, r.y, r.right, r.bottom
+            for bx0, by0, bx1, by1 in corridor_boxes:
+                if rx0 < bx1 and rx1 > bx0 and ry0 < by1 and ry1 > by0:
+                    return False
+        return True
+
     def _is_platform_solvable_across_sweep(
         self,
         pl: TrapPlatform,
@@ -1425,11 +1472,17 @@ class TrapDirector:
             offsets.append(Vec2(0.0, -range_v.y))
             offsets.append(Vec2(0.0, range_v.y))
 
+        corridors = self._get_active_corridor_boxes()
+
         spawn_pos = self.player.spawn_position
         w = float(max(2, pl.width_tiles)) * 40.0
         for off in offsets:
             p = center + off
             test_rect = RectF(p.x - w * 0.5, p.y - 11.0, w, 22.0)
+            if corridors is not None and all(
+                self._rects_clear_of_corridor([test_rect], cb) for cb in corridors
+            ):
+                continue
             if not LevelSolvabilityChecker.is_level_solvable(
                 self._base_solid_cells,
                 self._active_plan_holes,
@@ -1448,9 +1501,15 @@ class TrapDirector:
         st: TrapStairs,
         other_rects: list[RectF],
     ) -> bool:
+        corridors = self._get_active_corridor_boxes()
+
         spawn_pos = self.player.spawn_position
         for cfg in AdaptiveAIBrain.STAIR_CONFIGS:
             step_rects = st.get_step_rects_for_config(cfg)
+            if corridors is not None and all(
+                self._rects_clear_of_corridor(step_rects, cb) for cb in corridors
+            ):
+                continue
             if not LevelSolvabilityChecker.is_level_solvable(
                 self._base_solid_cells,
                 self._active_plan_holes,
@@ -1475,6 +1534,101 @@ class TrapDirector:
         self._recent_plats.extend(placed_plats)
         self._recent_stairs.extend(placed_stairs)
 
+    @staticmethod
+    def _is_rect_clear_fast(
+        rx0: float,
+        ry0: float,
+        rx1: float,
+        ry1: float,
+        below_clear: float,
+        solid_grid: list[bool],
+        forbidden_boxes: list[tuple[float, float, float, float]],
+        placed_boxes: list[tuple[float, float, float, float]],
+    ) -> bool:
+        if rx0 < 60.0 or rx1 > 1220.0 or ry0 < 110.0 or ry1 > 600.0:
+            return False
+
+        # Combined body+side, headroom, and underneath solid checks on flat grid
+        inv_tile = 1.0 / TILE_SIZE
+        cols = COLS
+        cols_m1 = COLS - 1
+        rows_m1 = ROWS - 1
+        checks = (
+            (rx0 - 20.0, ry0 - 10.0, rx1 + 20.0, ry1 + 10.0),
+            (rx0 - 4.0, ry0 - 56.0, rx1 + 4.0, ry0),
+            (rx0 - 4.0, ry1, rx1 + 4.0, ry1 + below_clear),
+        )
+        for bx0, by0, bx1, by1 in checks:
+            c0 = int(bx0 * inv_tile)
+            c1 = int((bx1 - 0.1) * inv_tile)
+            r0 = int(by0 * inv_tile)
+            r1 = int((by1 - 0.1) * inv_tile)
+            if c0 < 0:
+                c0 = 0
+            if c1 > cols_m1:
+                c1 = cols_m1
+            if r0 < 0:
+                r0 = 0
+            if r1 > rows_m1:
+                r1 = rows_m1
+            for r in range(r0, r1 + 1):
+                row_off = r * cols
+                for c in range(c0, c1 + 1):
+                    if solid_grid[row_off + c]:
+                        return False
+
+        for fx0, fy0, fx1, fy1 in forbidden_boxes:
+            if rx0 < fx1 and rx1 > fx0 and ry0 < fy1 and ry1 > fy0:
+                return False
+        for px0, py0, px1, py1 in placed_boxes:
+            if rx0 < px1 and rx1 > px0 and ry0 < py1 and ry1 > py0:
+                return False
+        return True
+
+    def _build_dynamic_clearance_cache(
+        self,
+    ) -> tuple[list[bool], list[tuple[float, float, float, float]], list[tuple[float, float]]]:
+        solid_grid = [False] * (COLS * ROWS)
+        for sc, sr in self._base_solid_cells:
+            if 0 <= sc < COLS and 0 <= sr < ROWS:
+                solid_grid[sr * COLS + sc] = True
+
+        forbidden: list[tuple[float, float, float, float]] = []
+        for w in self._active_plan_walls:
+            for wr in (w["rect_idle"], w["rect_shifted"]):
+                forbidden.append((wr.x - 22.0, wr.y - 50.0, wr.right + 22.0, wr.bottom + 50.0))
+        for s in self._active_plan_spikes:
+            sr = s["rect"]
+            forbidden.append((sr.x - 18.0, sr.y - 48.0, sr.right + 18.0, sr.bottom + 48.0))
+        sp = self.player.spawn_position
+        forbidden.append((sp.x - 64.0, sp.y - 115.0, sp.x + 64.0, sp.y + 10.0))
+        for gp in self._goal_positions:
+            forbidden.append((gp.x - 48.0, gp.y - 84.0, gp.x + 48.0, gp.y + 12.0))
+        for npc in self.helper_npcs:
+            np_pos = npc.position
+            forbidden.append((np_pos.x - 48.0, np_pos.y - 72.0, np_pos.x + 48.0, np_pos.y + 12.0))
+        for gear in self.golden_gears:
+            gp = gear.position
+            forbidden.append((gp.x - 24.0, gp.y - 24.0, gp.x + 24.0, gp.y + 24.0))
+            forbidden.append((gp.x - 22.0, gp.y - 66.0, gp.x + 22.0, gp.y))
+
+        # Deduplicate stair (anchor + offset) pairs across all 5 MCTS configs
+        seen_offsets: set[tuple[int, int]] = set()
+        unique_stair_offsets: list[tuple[float, float]] = []
+        for cfg in AdaptiveAIBrain.STAIR_CONFIGS:
+            steps = cfg.get("steps", [])
+            for i in range(min(3, len(steps))):
+                step = steps[i]
+                if not bool(step["active"]):
+                    continue
+                off = TrapStairs.BASE_ANCHORS[i] + step["offset"]
+                key = (int(round(off.x)), int(round(off.y)))
+                if key not in seen_offsets:
+                    seen_offsets.add(key)
+                    unique_stair_offsets.append((off.x, off.y))
+
+        return solid_grid, forbidden, unique_stair_offsets
+
     def _run_platform_stair_placement(
         self, use_variety: bool
     ) -> tuple[list[dict[str, Any]], list[bool], list[list[int]], list[list[int]]]:
@@ -1483,9 +1637,11 @@ class TrapDirector:
         reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)
         gear_reached = self._compute_gear_reachability(surfaces, reachable)
         placed_rects: list[RectF] = []
+        placed_boxes: list[tuple[float, float, float, float]] = []
         placed_plats: list[list[int]] = []
         placed_stairs: list[list[int]] = []
         self._stair_support_y.clear()
+        solid_grid, forbidden_boxes, unique_stair_offsets = self._build_dynamic_clearance_cache()
 
         intensity = self._get_level_intensity()
         lvl_speed_mult = float(intensity["speed_mult"])
@@ -1512,13 +1668,16 @@ class TrapDirector:
                     cand = Vec2(float(x_val), y_val)
                     chosen_range: Vec2 | None = None
                     for rv in range_options:
-                        swept = RectF(
+                        if self._is_rect_clear_fast(
                             cand.x - 40.0 - rv.x,
                             cand.y - 11.0 - rv.y,
-                            80.0 + rv.x * 2.0,
-                            22.0 + rv.y * 2.0,
-                        )
-                        if self._is_rect_clear_for_dynamic(swept, 56.0, placed_rects):
+                            cand.x + 40.0 + rv.x,
+                            cand.y + 11.0 + rv.y,
+                            56.0,
+                            solid_grid,
+                            forbidden_boxes,
+                            placed_boxes,
+                        ):
                             chosen_range = rv
                             break
                     if chosen_range is None:
@@ -1569,6 +1728,9 @@ class TrapDirector:
                         22.0 + rv.y * 2.0,
                     )
                     placed_rects.append(swept)
+                    placed_boxes.append(
+                        (swept.x - 20.0, swept.y - 54.0, swept.right + 20.0, swept.bottom + 54.0)
+                    )
                     placed_plats.append([int(cand.x // TILE_SIZE), int(cand.y // TILE_SIZE)])
                     surfaces.append(
                         {"lx": cand.x - 40.0, "rx": cand.x + 40.0, "y": cand.y - 11.0, "is_base": False}
@@ -1580,6 +1742,8 @@ class TrapDirector:
                 pl.configure_and_reset(Vec2(-400.0, -400.0), 2, Vec2(0.0, 0.0), "unused")
 
         # 2. Place stairs so all 5 MCTS configs stay clear, reachable, and useful
+        hw_st = TrapStairs.STEP_SIZE.x * 0.5
+        hh_st = TrapStairs.STEP_SIZE.y * 0.5
         for st in self.stairs:
             st.visible = False
             st.configure_and_reset(Vec2(-400.0, -400.0), "unused")
@@ -1588,7 +1752,23 @@ class TrapDirector:
             for y_val in range(205, 536, 15):
                 for x_val in range(160, 1121, 20):
                     cand = Vec2(float(x_val), float(y_val))
-                    if not self._is_stair_spot_clear_all_configs(cand, placed_rects):
+                    clear = True
+                    for ox, oy in unique_stair_offsets:
+                        scx = cand.x + ox
+                        scy = cand.y + oy
+                        if not self._is_rect_clear_fast(
+                            scx - hw_st,
+                            scy - hh_st,
+                            scx + hw_st,
+                            scy + hh_st,
+                            50.0,
+                            solid_grid,
+                            forbidden_boxes,
+                            placed_boxes,
+                        ):
+                            clear = False
+                            break
+                    if not clear:
                         continue
 
                     cand_surfs = self._get_stair_surfaces_at(cand)
@@ -1629,7 +1809,11 @@ class TrapDirector:
                 )
                 if self._is_stair_solvable_across_configs(st, other_rects):
                     self._stair_support_y[id(st)] = support_y
-                    placed_rects.append(RectF(cand.x - 72.0, cand.y - 49.0, 148.0, 82.0))
+                    srect = RectF(cand.x - 72.0, cand.y - 49.0, 148.0, 82.0)
+                    placed_rects.append(srect)
+                    placed_boxes.append(
+                        (srect.x - 20.0, srect.y - 54.0, srect.right + 20.0, srect.bottom + 54.0)
+                    )
                     placed_stairs.append([int(cand.x // TILE_SIZE), int(cand.y // TILE_SIZE)])
                     surfaces.extend(self._get_stair_surfaces_at(cand))
                     reachable = self._compute_reachable_surfaces(surfaces, spawn_pos)

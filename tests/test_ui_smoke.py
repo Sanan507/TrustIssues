@@ -748,6 +748,95 @@ def test_hud_gear_count_tracks_current_attempt_not_lifetime_banked() -> None:
     assert gs.get_total_banked_gears() == 3
 
 
+def test_shatter_transition_half_res_phases_and_reduce_flash() -> None:
+    from trust_issues.ui.shatter import ShatterTransition
+
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    old_s = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    old_s.fill((40, 50, 70))
+    new_s = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    new_s.fill((30, 80, 60))
+
+    swapped = False
+    done = False
+
+    def _swap() -> pygame.Surface:
+        nonlocal swapped
+        swapped = True
+        return new_s
+
+    def _done() -> None:
+        nonlocal done
+        done = True
+
+    sh = ShatterTransition()
+    sh.start(old_s, on_swap=_swap, on_done=_done, play_sound=False, reduce_flash=True)
+    assert sh.active is True
+    assert sh.covers_screen is True
+    assert len(sh._shards) == 16
+    assert sh._flash_alpha <= 0.17
+
+    saw_just_swapped = False
+    saw_glue = False
+    saw_fade = False
+    for _ in range(90):
+        sh.update(1.0 / 60.0)
+        if sh._just_swapped:
+            saw_just_swapped = True
+            assert sh._phase == "glue"
+            assert sh._t == 0.0
+        if sh._phase == "glue":
+            saw_glue = True
+            assert sh.covers_screen is True
+        if sh._phase == "fade":
+            saw_fade = True
+            assert sh.covers_screen is False
+            assert sh._flash_alpha <= 0.11
+        sh.render(canvas)
+        if not sh.active:
+            break
+
+    assert swapped is True
+    assert saw_just_swapped is True
+    assert saw_glue is True
+    assert saw_fade is True
+    assert done is True
+    assert sh.active is False
+
+
+def test_respawn_with_shatter_non_headless_path_completes_cleanly() -> None:
+    app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
+    app.load_level(1, use_shatter=False)
+    app.headless = False
+    try:
+        called = False
+
+        def _fake_respawn() -> None:
+            nonlocal called
+            called = True
+            assert app.director is not None
+            app.director.trigger_rewind_confusion(play_sound=False)
+            app.director.player.respawn()
+
+        app._respawn_with_shatter(_fake_respawn)
+        assert app.shatter.active is True
+        assert app.game_state.is_transitioning is True
+
+        for _ in range(100):
+            app.step(1.0 / 60.0)
+            app.render_to_canvas()
+            if not app.shatter.active:
+                break
+
+        assert called is True
+        assert app.shatter.active is False
+        assert app.game_state.is_transitioning is False
+    finally:
+        app.headless = True
+
+
+
 
 
 
