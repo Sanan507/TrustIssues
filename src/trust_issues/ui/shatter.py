@@ -49,53 +49,23 @@ class ShatterTransition:
         self._flash_alpha: float = 0.0
         self._reduce_flash: bool = False
         self._shards: list[_Shard] = []
+        self._old_screen_half: pygame.Surface | None = None
         self._new_screen_half: pygame.Surface | None = None
         self._on_swap: Callable[[], pygame.Surface] | None = None
         self._on_done: Callable[[], None] | None = None
 
         self._half_canvas: pygame.Surface | None = None
-        self._void_bg_half: pygame.Surface | None = None
         self._flash_surf: pygame.Surface | None = None
 
     @property
     def covers_screen(self) -> bool:
-        """True while opaque shatter void/shards cover the entire viewport."""
+        """True while opaque shatter background/shards cover the entire viewport."""
         return self.active and self._phase in ("burst", "glue")
 
     def _ensure_half_canvas(self) -> pygame.Surface:
         if self._half_canvas is None:
             self._half_canvas = pygame.Surface((self.HALF_W, self.HALF_H))
         return self._half_canvas
-
-    def _ensure_void_bg_half(self) -> pygame.Surface:
-        if self._void_bg_half is not None:
-            return self._void_bg_half
-        bg = pygame.Surface((self.HALF_W, self.HALF_H))
-        bg.fill((10, 12, 20))
-        lw, lh = 80, 45
-        glow_low = pygame.Surface((lw, lh))
-        for yy in range(lh):
-            ny = (yy + 0.5) / lh
-            for xx in range(lw):
-                nx = (xx + 0.5) / lw
-                dx = (nx - 0.5) / 0.48
-                dy = (ny - 0.5) / 0.52
-                d = math.sqrt(dx * dx + dy * dy)
-                if d >= 1.0:
-                    continue
-                f = (1.0 - d) ** 2.1
-                glow_low.set_at(
-                    (xx, yy),
-                    (
-                        min(255, int(48 * f)),
-                        min(255, int(40 * f)),
-                        min(255, int(80 * f)),
-                    ),
-                )
-        glow = pygame.transform.smoothscale(glow_low, (self.HALF_W, self.HALF_H))
-        bg.blit(glow, (0, 0), special_flags=pygame.BLEND_ADD)
-        self._void_bg_half = bg
-        return bg
 
     def _ensure_flash_surf(self) -> pygame.Surface:
         if self._flash_surf is None:
@@ -113,6 +83,7 @@ class ShatterTransition:
         self._on_swap = on_swap
         self._on_done = on_done
         self._reduce_flash = bool(reduce_flash)
+        self._old_screen_half = None
         self._new_screen_half = None
         self._just_swapped = False
         self._build_shards(old_surface)
@@ -125,6 +96,7 @@ class ShatterTransition:
 
     def _build_shards(self, src_surface: pygame.Surface) -> None:
         src_half = pygame.transform.scale(src_surface, (self.HALF_W, self.HALF_H))
+        self._old_screen_half = src_half
         verts: list[list[Vec2]] = []
         for r in range(self.GRID_ROWS + 1):
             row_arr: list[Vec2] = []
@@ -252,6 +224,7 @@ class ShatterTransition:
             if self._t >= 1.0:
                 self.active = False
                 self._shards.clear()
+                self._old_screen_half = None
                 self._new_screen_half = None
                 if self._on_done is not None:
                     self._on_done()
@@ -261,13 +234,12 @@ class ShatterTransition:
             return
         if self._phase in ("burst", "glue"):
             hc = self._ensure_half_canvas()
-            hc.blit(self._ensure_void_bg_half(), (0, 0))
-            if self._phase == "glue" and self._new_screen_half is not None and self._t > 0.65:
-                bg_a = int(clamp((self._t - 0.65) / 0.35, 0.0, 1.0) * 255)
-                if bg_a > 4:
-                    self._new_screen_half.set_alpha(bg_a)
-                    hc.blit(self._new_screen_half, (0, 0))
-                    self._new_screen_half.set_alpha(255)
+            if self._phase == "burst" and self._old_screen_half is not None:
+                hc.blit(self._old_screen_half, (0, 0))
+            elif self._phase == "glue":
+                bg_half = self._new_screen_half or self._old_screen_half
+                if bg_half is not None:
+                    hc.blit(bg_half, (0, 0))
             for sh in self._shards:
                 rot = sh.cur_rot
                 if abs(rot) < 0.35:
