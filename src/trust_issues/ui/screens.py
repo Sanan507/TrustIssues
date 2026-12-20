@@ -25,7 +25,8 @@ from ..config import (
     VIEWPORT_W,
 )
 from ..game_state import KEY_ACTION_LABELS, format_key_name
-from ..math_utils import clampi
+from ..math_utils import clamp, clampi, ease_out_back, ease_out_cubic, lerpf
+from .vault_backdrop import VaultAtmosphere, make_radial_glow_rgb
 from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
 
 if TYPE_CHECKING:
@@ -58,56 +59,163 @@ def _draw_dim_backdrop(surface: pygame.Surface, alpha: int = 165) -> None:
     surface.blit(dim, (0, 0))
 
 
-def _draw_rating_gear(surface, assets, center, tier, earned, size=22):
-    tier_colors = {
-        "bronze": (202, 131, 73),
-        "silver": (184, 197, 212),
-        "gold": (255, 221, 92),
-    }
-    color = tier_colors[tier] if earned else (75, 81, 94)
+_RATING_GEAR_CACHE: dict[tuple[str, bool, int], pygame.Surface] = {}
+_RATING_GEAR_CACHE_MAX = 64
+
+_MEDAL_PALETTES: dict[str, tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]] = {
+    # (main_fill, dark_rim, highlight)
+    "bronze": ((212, 134, 72), (112, 62, 26), (248, 194, 142)),
+    "silver": ((196, 210, 226), (98, 112, 132), (242, 248, 255)),
+    "gold": ((252, 212, 74), (148, 96, 18), (255, 246, 184)),
+}
+
+
+def _build_medal_surface(assets: AssetManager, tier: str, earned: bool, size: int) -> pygame.Surface:
+    sz = max(12, int(size))
+    key = (tier, earned, sz)
+    cached = _RATING_GEAR_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    pad = max(4, sz // 6)
+    canvas = pygame.Surface((sz + pad * 2, sz + pad * 2), pygame.SRCALPHA)
+    cx = canvas.get_width() // 2
+    cy = canvas.get_height() // 2
+
     raw_gear = assets.get_image("sprites/golden_gear.png")
     gear_mask = pygame.mask.from_surface(raw_gear)
-    gear = gear_mask.to_surface(setcolor=(*color, 255), unsetcolor=(0, 0, 0, 0))
-    gear = pygame.transform.smoothscale(gear, (size, size))
-    surface.blit(gear, gear.get_rect(center=center))
-    hub_radius = max(2, int(size * 0.22))
-    hub_color = (229, 232, 224) if earned else (94, 98, 108)
-    pygame.draw.circle(surface, hub_color, center, hub_radius)
-    if size >= 28:
-        if earned:
-            shine = (255, 246, 185)
-            pygame.draw.line(
-                surface,
-                shine,
-                (center[0] + 17, center[1] - 20),
-                (center[0] + 17, center[1] - 12),
-                2,
-            )
-            pygame.draw.line(
-                surface,
-                shine,
-                (center[0] + 13, center[1] - 16),
-                (center[0] + 21, center[1] - 16),
-                2,
-            )
+
+    if earned:
+        fill_col, rim_col, hi_col = _MEDAL_PALETTES.get(tier, _MEDAL_PALETTES["gold"])
+    else:
+        fill_col, rim_col, hi_col = (54, 60, 74), (36, 40, 52), (78, 86, 104)
+
+    # Soft grounded drop shadow
+    sh = gear_mask.to_surface(setcolor=(6, 8, 14, 140), unsetcolor=(0, 0, 0, 0))
+    sh = pygame.transform.smoothscale(sh, (sz, sz))
+    canvas.blit(sh, sh.get_rect(center=(cx, cy + max(2, sz // 22))))
+
+    # Dark metallic rim silhouette slightly larger behind face
+    rim_sz = sz + max(2, sz // 18)
+    rim = gear_mask.to_surface(setcolor=(*rim_col, 255), unsetcolor=(0, 0, 0, 0))
+    rim = pygame.transform.smoothscale(rim, (rim_sz, rim_sz))
+    canvas.blit(rim, rim.get_rect(center=(cx, cy)))
+
+    # Main metallic body with subtle top-to-bottom shading gradient
+    body = gear_mask.to_surface(setcolor=(255, 255, 255, 255), unsetcolor=(0, 0, 0, 0))
+    body = pygame.transform.smoothscale(body, (sz, sz))
+    grad = pygame.Surface((sz, sz), pygame.SRCALPHA)
+    top_rgb = (
+        min(255, int(fill_col[0] * 0.72 + hi_col[0] * 0.28)),
+        min(255, int(fill_col[1] * 0.72 + hi_col[1] * 0.28)),
+        min(255, int(fill_col[2] * 0.72 + hi_col[2] * 0.28)),
+    )
+    bot_rgb = (
+        max(0, int(fill_col[0] * 0.68 + rim_col[0] * 0.32)),
+        max(0, int(fill_col[1] * 0.68 + rim_col[1] * 0.32)),
+        max(0, int(fill_col[2] * 0.68 + rim_col[2] * 0.32)),
+    )
+    denom = max(1, sz - 1)
+    for yy in range(sz):
+        t = yy / denom
+        c = (
+            int(top_rgb[0] + (bot_rgb[0] - top_rgb[0]) * t),
+            int(top_rgb[1] + (bot_rgb[1] - top_rgb[1]) * t),
+            int(top_rgb[2] + (bot_rgb[2] - top_rgb[2]) * t),
+            255,
+        )
+        pygame.draw.line(grad, c, (0, yy), (sz, yy))
+    grad.blit(body, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    canvas.blit(grad, grad.get_rect(center=(cx, cy)))
+
+    # Hub ring + recessed dark axle center
+    hub_outer = max(3, int(sz * 0.27))
+    hub_inner = max(1, int(sz * 0.14))
+    pygame.draw.circle(canvas, rim_col, (cx, cy), hub_outer)
+    pygame.draw.circle(canvas, hi_col if earned else fill_col, (cx, cy), max(2, hub_outer - 1), width=1)
+    pygame.draw.circle(canvas, (18, 22, 32) if earned else (32, 36, 46), (cx, cy), hub_inner)
+
+    # Single crisp 4-point star glint positioned on top-right rim (zero overlap between medals)
+    if earned and sz >= 40:
+        r = sz * 0.5
+        gx = int(round(cx + r * 0.58))
+        gy = int(round(cy - r * 0.58))
+        arm = max(5, sz // 8)
+        diamond = [
+            (gx, gy - arm),
+            (gx + 2, gy - 2),
+            (gx + arm, gy),
+            (gx + 2, gy + 2),
+            (gx, gy + arm),
+            (gx - 2, gy + 2),
+            (gx - arm, gy),
+            (gx - 2, gy - 2),
+        ]
+        pygame.draw.polygon(canvas, (255, 250, 228, 240), diamond)
+
+    if len(_RATING_GEAR_CACHE) >= _RATING_GEAR_CACHE_MAX:
+        _RATING_GEAR_CACHE.clear()
+    _RATING_GEAR_CACHE[key] = canvas
+    return canvas
+
+
+def _draw_rating_gear(surface, assets, center, tier, earned, size=22, scale=1.0):
+    medal = _build_medal_surface(assets, tier, earned, size)
+    if abs(scale - 1.0) > 0.02:
+        mw = max(4, int(round(medal.get_width() * scale)))
+        mh = max(4, int(round(medal.get_height() * scale)))
+        medal = pygame.transform.smoothscale(medal, (mw, mh))
+    surface.blit(medal, medal.get_rect(center=center))
 
 
 def _draw_rating_gears(surface, assets, center, count, size=22):
     count = max(0, min(3, count))
     if count == 0:
         return
-    tier = ("bronze", "silver", "gold")[count - 1]
-    spacing = int(size * 1.08)
+    tiers = ("bronze", "silver", "gold")
+    spacing = int(size * 1.18)
     start_x = center[0] - (count - 1) * spacing // 2
     for i in range(count):
         _draw_rating_gear(
             surface,
             assets,
             (start_x + i * spacing, center[1]),
-            tier,
+            tiers[i],
             True,
             size=size,
         )
+
+
+def _draw_rating_medal_slots(
+    surface: pygame.Surface,
+    assets: AssetManager,
+    center: tuple[int, int],
+    earned_tiers: set[str],
+    size: int = 54,
+    spacing: int | None = None,
+    anim_t: float | None = None,
+    show_labels: bool = False,
+) -> None:
+    """Draw all 3 distinct Bronze / Silver / Gold medal slots with optional staggered pop-in."""
+    tiers = ("bronze", "silver", "gold")
+    sp = spacing if spacing is not None else int(size * 1.56)
+    start_x = center[0] - sp
+    f_lbl = assets.get_font("display", 11) if show_labels else None
+    for i, tier in enumerate(tiers):
+        earned = tier in earned_tiers
+        scale = 1.0
+        if anim_t is not None and anim_t < 1.2:
+            t_local = clamp((anim_t - i * 0.18) / 0.34, 0.0, 1.0)
+            if earned:
+                scale = max(0.05, ease_out_back(t_local)) if t_local > 0.01 else 0.05
+            else:
+                scale = 0.85 + 0.15 * ease_out_cubic(t_local)
+        pos = (start_x + i * sp, center[1])
+        _draw_rating_gear(surface, assets, pos, tier, earned, size=size, scale=scale)
+        if f_lbl is not None:
+            col = _MEDAL_PALETTES[tier][0] if earned else (156, 164, 182)
+            ls = f_lbl.render(tier.upper(), True, col)
+            surface.blit(ls, ls.get_rect(center=(pos[0], pos[1] + size // 2 + 16)))
 
 
 def _result_progress(elapsed):
@@ -534,6 +642,67 @@ class SettingsModal:
         self.music_bar_rect = pygame.Rect(control_x + control_w + control_gap + 40, control_y + 13, 158, 5)
         self._dragging_volume = None
 
+        self._set_rows: list[str] = [
+            "sound",
+            "music",
+            "fullscreen",
+            "shake",
+            "reduce_flash",
+            "controls",
+            "tactics",
+            "reset_ai",
+        ]
+        if self.allow_reset:
+            self._set_rows.append("reset_progress")
+        self._set_focus_idx: int = 0
+        self._ctrl_rows: list[str] = [act for act, _lbl in KEY_ACTION_LABELS] + ["reset_defaults", "back"]
+        self._ctrl_focus_idx: int = 0
+        self._sync_set_focus()
+        self._sync_ctrl_focus()
+
+    def _row_button(self, row_id: str) -> Button | None:
+        return {
+            "fullscreen": self.set_fullscreen_btn,
+            "shake": self.set_shake_btn,
+            "reduce_flash": self.set_reduce_flash_btn,
+            "controls": self.set_controls_btn,
+            "tactics": self.set_tactics_btn,
+            "reset_ai": self.reset_ai_btn,
+            "reset_progress": self.reset_btn,
+        }.get(row_id)
+
+    def _sync_set_focus(self) -> None:
+        self._set_focus_idx = clampi(self._set_focus_idx, 0, len(self._set_rows) - 1)
+        focused_row = self._set_rows[self._set_focus_idx]
+        for btn in (
+            self.set_close_btn,
+            self.set_fullscreen_btn,
+            self.set_shake_btn,
+            self.set_reduce_flash_btn,
+            self.set_controls_btn,
+            self.set_tactics_btn,
+            self.reset_ai_btn,
+            self.reset_btn,
+        ):
+            btn.focused = False
+        target = self._row_button(focused_row)
+        if target is not None and target.visible and not target.disabled:
+            target.focused = True
+
+    def _sync_ctrl_focus(self) -> None:
+        self._ctrl_focus_idx = clampi(self._ctrl_focus_idx, 0, len(self._ctrl_rows) - 1)
+        focused_id = self._ctrl_rows[self._ctrl_focus_idx]
+        for btn in self._key_buttons.values():
+            btn.focused = False
+        self.ctrl_reset_btn.focused = False
+        self.ctrl_close_btn.focused = False
+        if focused_id in self._key_buttons:
+            self._key_buttons[focused_id].focused = True
+        elif focused_id == "reset_defaults":
+            self.ctrl_reset_btn.focused = True
+        elif focused_id == "back":
+            self.ctrl_close_btn.focused = True
+
     @property
     def is_open(self):
         return self._settings_open or self._controls_open or self._tactics_open
@@ -542,6 +711,8 @@ class SettingsModal:
         self.audio.play_sfx("button")
         self._reset_armed = False
         self._ai_reset_status = ""
+        self._set_focus_idx = 0
+        self._sync_set_focus()
         self.refresh()
         self._settings_open = True
 
@@ -583,6 +754,8 @@ class SettingsModal:
         self._listening_action = None
         self._key_warning = ""
         self._key_warning_timer = 0.0
+        self._ctrl_focus_idx = 0
+        self._sync_ctrl_focus()
         self.refresh()
         self._controls_open = True
 
@@ -690,6 +863,13 @@ class SettingsModal:
             return False
         if self._controls_open and self._listening_action is not None:
             if event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    self._listening_action = None
+                    self._key_warning = ""
+                    self._key_warning_timer = 0.0
+                    self.audio.play_sfx("button")
+                    self.refresh()
+                    return True
                 conflict = self.game_state.set_key_binding(self._listening_action, event.key)
                 if conflict is not None:
                     self._show_conflict_warning(event.key, conflict)
@@ -716,7 +896,85 @@ class SettingsModal:
                 self.close()
                 return True
 
+        if self._controls_open and event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_w):
+                self._ctrl_focus_idx = (self._ctrl_focus_idx - 1) % len(self._ctrl_rows)
+                self._sync_ctrl_focus()
+                return True
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                self._ctrl_focus_idx = (self._ctrl_focus_idx + 1) % len(self._ctrl_rows)
+                self._sync_ctrl_focus()
+                return True
+            if event.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
+                fid = self._ctrl_rows[self._ctrl_focus_idx]
+                if fid in self._key_buttons:
+                    self._reset_single_key(fid)
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                fid = self._ctrl_rows[self._ctrl_focus_idx]
+                if fid in self._key_buttons:
+                    self._start_rebind(fid)
+                elif fid == "reset_defaults":
+                    self._reset_key_bindings()
+                elif fid == "back":
+                    self._close_controls()
+                return True
+
+        if self._settings_open and event.type == pygame.KEYDOWN:
+            focused_row = self._set_rows[self._set_focus_idx]
+            if event.key in (pygame.K_UP, pygame.K_w):
+                self._set_focus_idx = (self._set_focus_idx - 1) % len(self._set_rows)
+                self._sync_set_focus()
+                return True
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                self._set_focus_idx = (self._set_focus_idx + 1) % len(self._set_rows)
+                self._sync_set_focus()
+                return True
+            if event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+                delta_v = -0.10 if event.key in (pygame.K_LEFT, pygame.K_a) else 0.10
+                if focused_row == "sound":
+                    nv = round(max(0.0, min(1.0, self.game_state.game_sound_volume + delta_v)), 2)
+                    self.game_state.set_game_sound_volume(nv)
+                    if self.game_state.game_sound_enabled:
+                        self.audio.play_sfx("button")
+                elif focused_row == "music":
+                    nv = round(max(0.0, min(1.0, self.game_state.music_volume + delta_v)), 2)
+                    self.game_state.set_music_volume(nv)
+                elif focused_row == "fullscreen":
+                    self._toggle_fullscreen()
+                elif focused_row == "shake":
+                    self._toggle_shake()
+                elif focused_row == "reduce_flash":
+                    self._toggle_reduce_flash()
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                if focused_row == "sound":
+                    self._toggle_game_sound()
+                elif focused_row == "music":
+                    self._toggle_music()
+                else:
+                    btn = self._row_button(focused_row)
+                    if btn is not None and btn.visible and not btn.disabled and btn.on_click is not None:
+                        btn.on_click()
+                return True
+
         if self._settings_open:
+            if event.type == pygame.MOUSEMOTION and self._dragging_volume is None:
+                sound_box = self.sound_icon_rect.union(self.sound_bar_rect).inflate(10, 14)
+                music_box = self.music_icon_rect.union(self.music_bar_rect).inflate(10, 14)
+                if sound_box.collidepoint(mouse_pos):
+                    self._set_focus_idx = self._set_rows.index("sound")
+                    self._sync_set_focus()
+                elif music_box.collidepoint(mouse_pos):
+                    self._set_focus_idx = self._set_rows.index("music")
+                    self._sync_set_focus()
+                else:
+                    for idx, row_id in enumerate(self._set_rows):
+                        btn = self._row_button(row_id)
+                        if btn is not None and btn.visible and btn.rect.collidepoint(mouse_pos):
+                            self._set_focus_idx = idx
+                            self._sync_set_focus()
+                            break
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 if self.sound_icon_rect.collidepoint(mouse_pos):
                     self._toggle_game_sound()
@@ -742,6 +1000,20 @@ class SettingsModal:
                     return True
 
         if self._controls_open:
+            if event.type == pygame.MOUSEMOTION:
+                for idx, fid in enumerate(self._ctrl_rows):
+                    if fid in self._key_buttons and self._key_buttons[fid].rect.collidepoint(mouse_pos):
+                        self._ctrl_focus_idx = idx
+                        self._sync_ctrl_focus()
+                        break
+                    if fid == "reset_defaults" and self.ctrl_reset_btn.rect.collidepoint(mouse_pos):
+                        self._ctrl_focus_idx = idx
+                        self._sync_ctrl_focus()
+                        break
+                    if fid == "back" and self.ctrl_close_btn.rect.collidepoint(mouse_pos):
+                        self._ctrl_focus_idx = idx
+                        self._sync_ctrl_focus()
+                        break
             if self.ctrl_close_btn.handle_event(event, mouse_pos):
                 return True
             if self.ctrl_reset_btn.handle_event(event, mouse_pos):
@@ -935,6 +1207,13 @@ class SettingsModal:
             self.game_state.music_volume,
             self.game_state.music_enabled,
         )
+        focused_row = self._set_rows[self._set_focus_idx]
+        if focused_row == "sound":
+            s_box = self.sound_icon_rect.union(self.sound_bar_rect).inflate(10, 14)
+            pygame.draw.rect(surface, (250, 218, 112), s_box, width=2, border_radius=8)
+        elif focused_row == "music":
+            m_box = self.music_icon_rect.union(self.music_bar_rect).inflate(10, 14)
+            pygame.draw.rect(surface, (250, 218, 112), m_box, width=2, border_radius=8)
         self.set_fullscreen_btn.render(surface, assets.get_font("display", 13))
         self.set_shake_btn.render(surface, f_btn)
         self.set_reduce_flash_btn.render(surface, f_btn)
@@ -1013,33 +1292,36 @@ class PauseOverlay:
             get_fullscreen=get_fullscreen,
         )
 
-        self.card_rect = pygame.Rect((VIEWPORT_W - 420) // 2, 130, 420, 460)
-        cx = self.card_rect.x + 28
-        cw = self.card_rect.w - 56
+        self.card_rect = pygame.Rect(46, 78, 376, 564)
+        self._open_anim_t: float = 1.0
+        self._scrim_cache: pygame.Surface | None = None
+        cx = self.card_rect.x + 18
+        cw = self.card_rect.w - 36
         hw = (cw - 12) // 2
 
         self.resume_btn = Button(
-            pygame.Rect(cx, self.card_rect.y + 130, cw, 40), "Resume", on_resume, style="gold", font_size=16
+            pygame.Rect(cx, 272, cw, 44), "Resume", on_resume, style="gold", font_size=16
         )
         self.restart_btn = Button(
-            pygame.Rect(cx, self.card_rect.y + 180, cw, 38), "Restart Stage", on_restart, style="glass"
+            pygame.Rect(cx, 326, cw, 40), "Restart Stage", on_restart, style="glass", font_size=15
         )
         self.settings_btn = Button(
-            pygame.Rect(cx, self.card_rect.y + 228, cw, 38),
+            pygame.Rect(cx, 376, cw, 40),
             "Settings",
             self._open_settings,
             style="glass",
+            font_size=15,
         )
 
         self.ai_btn = Button(
-            pygame.Rect(cx, self.card_rect.y + 324, hw, 36),
+            pygame.Rect(cx, 466, hw, 38),
             "AI View: Off",
             self._toggle_ai,
             style="glass",
             font_size=14,
         )
         self.bot_btn = Button(
-            pygame.Rect(cx + hw + 12, self.card_rect.y + 324, hw, 36),
+            pygame.Rect(cx + hw + 12, 466, hw, 38),
             "Bot Player: Off",
             self._toggle_bot,
             style="glass",
@@ -1047,7 +1329,7 @@ class PauseOverlay:
         )
 
         self.menu_btn = Button(
-            pygame.Rect(cx, self.card_rect.y + 378, cw, 38), "Main Menu", on_main_menu, style="glass"
+            pygame.Rect(cx, 534, cw, 40), "Main Menu", on_main_menu, style="glass", font_size=15
         )
 
         self._buttons = [
@@ -1061,6 +1343,23 @@ class PauseOverlay:
         self._focus_idx: int = 0
         self._sync_focus()
 
+    def _ensure_scrim(self) -> pygame.Surface:
+        if self._scrim_cache is not None:
+            return self._scrim_cache
+        strip = pygame.Surface((VIEWPORT_W, 1), pygame.SRCALPHA)
+        for x in range(VIEWPORT_W):
+            if x <= 420:
+                a = 232
+            elif x <= 760:
+                t = (x - 420) / 340.0
+                a = int(lerpf(232.0, 74.0, t * t * (3.0 - 2.0 * t)))
+            else:
+                t = (x - 760) / float(VIEWPORT_W - 760)
+                a = int(lerpf(74.0, 52.0, t))
+            strip.set_at((x, 0), (6, 9, 16, a))
+        self._scrim_cache = pygame.transform.scale(strip, (VIEWPORT_W, VIEWPORT_H))
+        return self._scrim_cache
+
     def _sync_focus(self) -> None:
         self._focus_idx = clampi(self._focus_idx, 0, len(self._buttons) - 1)
         for idx, btn in enumerate(self._buttons):
@@ -1068,6 +1367,7 @@ class PauseOverlay:
 
     def open(self) -> None:
         self.visible = True
+        self._open_anim_t = 0.0
         self._focus_idx = 0
         self._sync_focus()
         self._refresh_labels()
@@ -1139,6 +1439,7 @@ class PauseOverlay:
     def update(self, mouse_pos: tuple[int, int], delta: float = 0.0) -> None:
         if not self.visible:
             return
+        self._open_anim_t = min(1.0, self._open_anim_t + delta / 0.18)
         if self.settings_modal.is_open:
             self.settings_modal.update(delta, mouse_pos)
             return
@@ -1150,10 +1451,26 @@ class PauseOverlay:
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible:
             return
-        _draw_dim_backdrop(surface, 160)
-        draw_glass_panel(surface, self.card_rect, PANEL_BG, PANEL_BORDER, radius=10)
+        # Left-to-right gradient scrim leaving frozen gameplay visible on the right
+        scrim = self._ensure_scrim()
+        slide_k = ease_out_cubic(self._open_anim_t)
+        scrim.set_alpha(int(255 * slide_k))
+        surface.blit(scrim, (0, 0))
 
-        f_title = assets.get_font("display", 32)
+        ox = int(round(-(1.0 - slide_k) * 56.0))
+        rx = self.card_rect.x + ox
+        edge_x = 446 + ox
+
+        # Vertical brass edge rule framed cleanly to blade height
+        pygame.draw.line(surface, (186, 148, 62), (edge_x, 82), (edge_x, 594), 2)
+        for dy in (82, 594):
+            d_pts = [(edge_x, dy - 6), (edge_x + 6, dy), (edge_x, dy + 6), (edge_x - 6, dy)]
+            pygame.draw.polygon(surface, (248, 212, 102), d_pts)
+
+        f_title = assets.get_font("display", 38)
+        f_stage = assets.get_font("body", 16)
+        f_sec = assets.get_font("display", 11)
+        f_mono = assets.get_font("mono", 13)
         f_btn = assets.get_font("display", 15)
 
         draw_outlined_text(
@@ -1161,17 +1478,55 @@ class PauseOverlay:
             "PAUSED",
             f_title,
             GOLD_ACCENT,
-            (13, 18, 25),
-            (self.card_rect.centerx, self.card_rect.y + 34),
-            center=True,
+            (10, 14, 22),
+            (rx + 18, 102),
+            outline_px=3,
         )
         info = self.game_state.get_level_info(self.game_state.current_level)
         s1 = f"Stage {self.game_state.current_level}: {info.get('name', '')}"
-        t1 = assets.get_font("body", 15).render(s1, True, (199, 209, 224))
-        surface.blit(t1, t1.get_rect(center=(self.card_rect.centerx, self.card_rect.y + 72)))
+        surface.blit(f_stage.render(s1, True, (214, 222, 236)), (rx + 20, 152))
 
+        # 3-chip live run summary strip
+        gears_cnt = self.game_state.get_level_collected_gear_count(self.game_state.current_level)
+        time_str = self.game_state.format_time(self.game_state.level_elapsed_time)
+        deaths_str = str(self.game_state.deaths)
+        chips = [
+            ("sprites/golden_gear.png", f"{gears_cnt}/{GEARS_PER_LEVEL}", GOLD_ACCENT),
+            ("sprites/icon_timer.png", time_str, TEXT_LIGHT),
+            ("sprites/icon_skull.png", deaths_str, (242, 128, 118)),
+        ]
+        chip_w = (self.card_rect.w - 36 - 16) // 3
+        chip_y = 192
+        for i, (ic_path, txt, col) in enumerate(chips):
+            crect = pygame.Rect(rx + 18 + i * (chip_w + 8), chip_y, chip_w, 34)
+            draw_glass_panel(
+                surface, crect, (18, 23, 35, 230), (68, 80, 104, 185), radius=7, top_accent=False
+            )
+            ic = assets.get_scaled(ic_path, 16, 16)
+            surface.blit(ic, (crect.x + 9, crect.y + 9))
+            ts = f_mono.render(txt, True, col)
+            surface.blit(ts, ts.get_rect(midleft=(crect.x + 30, crect.centery)))
+
+        # Subtle section header above AI toggles
+        div_y = 442
+        lbl_ai = f_sec.render("AI CONTROLS", True, (158, 170, 192))
+        surface.blit(lbl_ai, (rx + 20, div_y - 4))
+        line_x0 = rx + 26 + lbl_ai.get_width()
+        line_x1 = rx + self.card_rect.w - 20
+        if line_x1 > line_x0:
+            pygame.draw.line(surface, (62, 72, 92), (line_x0, div_y + 3), (line_x1, div_y + 3), 1)
+
+        # Render buttons shifted cleanly with blade entrance slide
         for btn in self._buttons:
-            btn.render(surface, f_btn)
+            if ox != 0:
+                orig = btn.rect
+                btn.rect = orig.move(ox, 0)
+                try:
+                    btn.render(surface, f_btn)
+                finally:
+                    btn.rect = orig
+            else:
+                btn.render(surface, f_btn)
 
         self.settings_modal.render(surface, assets)
 
@@ -1234,31 +1589,51 @@ class StoryIntroScreen:
         self.on_finish = on_finish
         self._beat_idx: int = 0
         self._bob_t: float = 0.0
+        self._beat_anim_t: float = 1.0
+        self._atmosphere = VaultAtmosphere(seed=101, particle_count=26)
+        self._pip_rects: list[pygame.Rect] = []
 
-        self.card_rect = pygame.Rect((VIEWPORT_W - 680) // 2, 130, 680, 460)
+        self.card_rect = pygame.Rect((VIEWPORT_W - 920) // 2, 434, 920, 210)
+        btn_y = self.card_rect.bottom - 58
+        self.prev_btn = Button(
+            pygame.Rect(self.card_rect.right - 414, btn_y, 92, 38),
+            "Prev",
+            self._prev,
+            style="glass",
+            font_size=15,
+            visible=False,
+        )
         self.skip_btn = Button(
-            pygame.Rect(self.card_rect.right - 294, self.card_rect.bottom - 58, 126, 38),
+            pygame.Rect(self.card_rect.right - 308, btn_y, 130, 38),
             "Skip Intro",
             self._finish,
             style="glass",
             font_size=15,
         )
         self.next_btn = Button(
-            pygame.Rect(self.card_rect.right - 154, self.card_rect.bottom - 58, 130, 38),
+            pygame.Rect(self.card_rect.right - 164, btn_y, 136, 38),
             "Next",
             self._next,
             style="gold",
             font_size=15,
+            focused=True,
         )
         self.show_beat(0)
 
     def show_beat(self, idx: int) -> None:
         self._beat_idx = clampi(idx, 0, len(self.BEATS) - 1)
+        self._beat_anim_t = 0.0
+        self.prev_btn.visible = self._beat_idx > 0
         if self._beat_idx >= len(self.BEATS) - 1:
             self.next_btn.text = "Return to Menu" if self.game_state.story_return_to_title else "Enter Vault!"
         else:
             self.next_btn.text = "Next"
         self.skip_btn.text = "Back" if self.game_state.story_return_to_title else "Skip Intro"
+
+    def _prev(self) -> None:
+        if self._beat_idx > 0:
+            self.audio.play_sfx("button")
+            self.show_beat(self._beat_idx - 1)
 
     def _next(self) -> None:
         self.audio.play_sfx("button")
@@ -1277,9 +1652,29 @@ class StoryIntroScreen:
             if event.key in (pygame.K_ESCAPE, pygame.K_p):
                 self._finish()
                 return True
-            if event.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_w, pygame.K_UP):
+            if event.key in (pygame.K_LEFT, pygame.K_a):
+                self._prev()
+                return True
+            if event.key in (
+                pygame.K_SPACE,
+                pygame.K_RETURN,
+                pygame.K_KP_ENTER,
+                pygame.K_RIGHT,
+                pygame.K_d,
+                pygame.K_w,
+                pygame.K_UP,
+            ):
                 self._next()
                 return True
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for idx, prect in enumerate(self._pip_rects):
+                if prect.inflate(8, 12).collidepoint(mouse_pos):
+                    if idx != self._beat_idx:
+                        self.audio.play_sfx("button")
+                        self.show_beat(idx)
+                    return True
+        if self.prev_btn.handle_event(event, mouse_pos):
+            return True
         if self.skip_btn.handle_event(event, mouse_pos):
             return True
         if self.next_btn.handle_event(event, mouse_pos):
@@ -1288,67 +1683,128 @@ class StoryIntroScreen:
 
     def update(self, delta: float, mouse_pos: tuple[int, int]) -> None:
         self._bob_t += delta
+        self._beat_anim_t = min(1.0, self._beat_anim_t + delta / 0.28)
+        self._atmosphere.update(delta)
+        self.prev_btn.update_hover(mouse_pos)
         self.skip_btn.update_hover(mouse_pos)
         self.next_btn.update_hover(mouse_pos)
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        bg = assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
-        surface.blit(bg, (0, 0))
-        _draw_dim_backdrop(surface, 130)
-        draw_glass_panel(surface, self.card_rect, PANEL_BG, PANEL_BORDER, radius=10)
-
         beat = self.BEATS[self._beat_idx]
         accent: tuple[int, int, int] = beat["accent"]
-        cx = self.card_rect.centerx
+        self._atmosphere.render(surface, assets, accent_rgb=accent, glow_center=(0.5, 0.34))
 
-        f_title = assets.get_font("display", 34)
-        f_spk = assets.get_font("display", 18)
-        f_body = assets.get_font("body", 17)
-        f_prog = assets.get_font("display", 16)
+        cx = VIEWPORT_W // 2
+        k = ease_out_cubic(self._beat_anim_t)
+        lift = int(round((1.0 - k) * 14.0))
+
+        f_title = assets.get_font("display", 44)
+        f_spk = assets.get_font("display", 14)
+        f_body = assets.get_font("body", 19)
+        f_mono = assets.get_font("mono", 14)
         f_btn = assets.get_font("display", 15)
 
+        # Eyebrow speaker flanked by delicate accent lines & diamonds
+        spk_txt = str(beat["speaker"]).upper()
+        spk_surf = f_spk.render(spk_txt, True, accent)
+        spk_y = 66 + lift // 2
+        spk_rect = spk_surf.get_rect(center=(cx, spk_y))
+        surface.blit(spk_surf, spk_rect)
+        for side in (-1, 1):
+            x0 = spk_rect.left - 14 if side < 0 else spk_rect.right + 14
+            x1 = x0 + side * 58
+            pygame.draw.line(surface, accent, (x0, spk_y), (x1, spk_y), 1)
+            dp = [(x0, spk_y - 3), (x0 + 3, spk_y), (x0, spk_y + 3), (x0 - 3, spk_y)]
+            pygame.draw.polygon(surface, accent, dp)
+
+        # Bold extruded metallic chapter title
+        title_y = 114 + lift // 2
         draw_outlined_text(
             surface,
             str(beat["title"]),
             f_title,
-            accent,
-            (25, 28, 38),
-            (cx, self.card_rect.y + 42),
+            (255, 240, 198),
+            (16, 18, 28),
+            (cx, title_y),
             center=True,
             outline_px=3,
         )
-        spk_surf = f_spk.render(str(beat["speaker"]), True, (224, 230, 240))
-        surface.blit(spk_surf, spk_surf.get_rect(center=(cx, self.card_rect.y + 80)))
 
-        # 3 showcase sprites
+        # Open character showcase stage (no enclosing box!)
         imgs: list[str] = beat["images"]
-        xs = [cx - 120, cx, cx + 120]
+        stage_xs = [cx - 196, cx, cx + 196]
+        stage_y = 290
         for i, path in enumerate(imgs):
+            is_center = i == 1
+            max_dim = 112.0 if is_center else 84.0
             raw = assets.get_image(path)
             rw, rh = raw.get_size()
-            scale = min(76.0 / max(1, rw), 76.0 / max(1, rh))
-            sp = assets.get_scaled(path, max(8, int(rw * scale)), max(8, int(rh * scale)))
-            dy = math.sin(self._bob_t * 2.5 + i * 1.1) * 4.0
-            surface.blit(sp, sp.get_rect(center=(xs[i], int(round(self.card_rect.y + 150 + dy)))))
+            scale = min(max_dim / max(1, rw), max_dim / max(1, rh))
+            sw = max(12, int(round(rw * scale)))
+            sh = max(12, int(round(rh * scale)))
+            sp = assets.get_scaled(path, sw, sh)
 
-        body_rect = pygame.Rect(self.card_rect.x + 28, self.card_rect.y + 216, self.card_rect.w - 56, 160)
-        draw_glass_panel(
-            surface, body_rect, (15, 20, 31, 230), (61, 76, 102, 230), radius=8, top_accent=False
-        )
+            # Soft radial halo behind sprite
+            halo = make_radial_glow_rgb(78 if is_center else 56, accent, peak=0.40 if is_center else 0.25)
+            surface.blit(
+                halo,
+                halo.get_rect(center=(stage_xs[i], stage_y - 12)),
+                special_flags=pygame.BLEND_ADD,
+            )
+
+            # Asymmetric Disney follow-through bob + snug contact shadow
+            phase = i * 1.15
+            speed = 2.0 if is_center else 2.25
+            amp = 6.0 if is_center else 4.2
+            grounded = path in ("sprites/explorer.png", "sprites/vault_crest.png", "sprites/helper_npc.png")
+            dy = math.sin(self._bob_t * speed + phase) * (2.0 if grounded else amp)
+            shadow = self._atmosphere.get_shadow_ellipse(int(sw * 0.85), 16 if is_center else 12)
+            if grounded:
+                base_y = stage_y + 52
+                surface.blit(shadow, shadow.get_rect(center=(stage_xs[i], base_y + 2)))
+                surface.blit(sp, sp.get_rect(midbottom=(stage_xs[i], int(round(base_y + dy + lift)))))
+            else:
+                surface.blit(shadow, shadow.get_rect(center=(stage_xs[i], stage_y + sh // 2 + 16)))
+                cy_s = int(round(stage_y + dy + lift))
+                surface.blit(sp, sp.get_rect(center=(stage_xs[i], cy_s)))
+
+        # Lower cinematic dialogue ribbon with colored left accent bar
+        draw_glass_panel(surface, self.card_rect, (14, 18, 28, 238), PANEL_BORDER, radius=12)
+        bar = pygame.Rect(self.card_rect.x + 14, self.card_rect.y + 22, 4, self.card_rect.h - 92)
+        pygame.draw.rect(surface, accent, bar, border_radius=2)
+
         body_txt = str(beat["body"])
         if self._beat_idx == 2:
             dash_key = self.game_state.key_bindings["dash"]
             dash_hint = "Shift / K / X" if dash_key == pygame.K_LSHIFT else format_key_name(dash_key)
             body_txt = body_txt.replace("Shift / K / X", dash_hint)
-        by = body_rect.y + 18
-        for line in wrap_text(body_txt, f_body, body_rect.w - 32):
-            surface.blit(f_body.render(line, True, (242, 240, 227)), (body_rect.x + 16, by))
-            by += 26
+        by = self.card_rect.y + 30
+        for line in wrap_text(body_txt, f_body, self.card_rect.w - 72):
+            surface.blit(f_body.render(line, True, (242, 238, 224)), (self.card_rect.x + 34, by))
+            by += 30
 
-        prog = f"Page {self._beat_idx + 1} / {len(self.BEATS)}"
-        surface.blit(
-            f_prog.render(prog, True, (191, 199, 217)), (self.card_rect.x + 28, self.card_rect.bottom - 50)
+        # Subtle divider above bottom controls
+        div_y = self.card_rect.bottom - 72
+        pygame.draw.line(
+            surface, (52, 62, 82), (self.card_rect.x + 28, div_y), (self.card_rect.right - 28, div_y), 1
         )
+
+        # Interactive 4-pip chapter dots + mono counter
+        self._pip_rects.clear()
+        px = self.card_rect.x + 32
+        py = self.card_rect.bottom - 39
+        for i in range(len(self.BEATS)):
+            active = i == self._beat_idx
+            pw = 26 if active else 10
+            prect = pygame.Rect(px, py - 5, pw, 10)
+            self._pip_rects.append(prect)
+            pygame.draw.rect(surface, accent if active else (76, 86, 108), prect, border_radius=5)
+            px += pw + 8
+        prog = f"{self._beat_idx + 1:02d} / {len(self.BEATS):02d}"
+        prog_s = f_mono.render(prog, True, (186, 196, 214))
+        surface.blit(prog_s, prog_s.get_rect(midleft=(px + 10, py)))
+
+        self.prev_btn.render(surface, f_btn)
         self.skip_btn.render(surface, f_btn)
         self.next_btn.render(surface, f_btn)
 
@@ -1370,25 +1826,26 @@ class VictoryScreen:
         self.on_main_menu = on_main_menu
         self.level_select = LevelSelectModal(game_state, audio, on_select_level)
         self._stats_anim_t = 0.0
+        self._atmosphere = VaultAtmosphere(seed=303, particle_count=32)
 
-        self.card_rect = pygame.Rect((VIEWPORT_W - 680) // 2, 110, 680, 500)
-        by = self.card_rect.bottom - 66
+        self.card_rect = pygame.Rect((VIEWPORT_W - 1020) // 2, 136, 1020, 514)
+        by = self.card_rect.bottom - 20
         self.again_btn = Button(
-            pygame.Rect(self.card_rect.x + 48, by, 180, 42),
+            pygame.Rect(VIEWPORT_W // 2 - 296, by, 184, 44),
             "Play Again",
             self._click_again,
             style="gold",
             font_size=16,
         )
         self.levels_btn = Button(
-            pygame.Rect(self.card_rect.x + 250, by, 180, 42),
+            pygame.Rect(VIEWPORT_W // 2 - 92, by, 184, 44),
             "Stages",
             self._open_levels,
             style="glass",
             font_size=15,
         )
         self.menu_btn = Button(
-            pygame.Rect(self.card_rect.x + 452, by, 180, 42),
+            pygame.Rect(VIEWPORT_W // 2 + 112, by, 184, 44),
             "Main Menu",
             self._click_menu,
             style="glass",
@@ -1450,6 +1907,7 @@ class VictoryScreen:
 
     def update(self, mouse_pos: tuple[int, int], delta: float = 0.0) -> None:
         self._stats_anim_t += delta
+        self._atmosphere.update(delta)
         if self.level_select.visible:
             self.level_select.update(mouse_pos)
             return
@@ -1458,12 +1916,9 @@ class VictoryScreen:
         self._sync_focus()
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        bg = assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
-        surface.blit(bg, (0, 0))
-        _draw_dim_backdrop(surface, 130)
-        draw_glass_panel(surface, self.card_rect, PANEL_BG, PANEL_BORDER, radius=10)
+        self._atmosphere.render(surface, assets, accent_rgb=(108, 224, 174), glow_center=(0.30, 0.44))
 
-        cx = self.card_rect.centerx
+        cx = VIEWPORT_W // 2
         total_gears = self.game_state.get_total_banked_gears()
         rank = "Unflappable Legend"
         if self.game_state.deaths > 20:
@@ -1475,38 +1930,101 @@ class VictoryScreen:
         if total_gears >= TOTAL_GEARS and self.game_state.deaths <= 5:
             rank = "Grand Master of the Vault"
 
-        f_title = assets.get_font("display", 42)
-        f_rank = assets.get_font("display", 24)
-        f_gear = assets.get_font("display", 20)
-        f_body = assets.get_font("body", 16)
+        f_title = assets.get_font("display", 46)
+        f_rank = assets.get_font("display", 18)
+        f_kpi_lbl = assets.get_font("display", 11)
+        f_kpi_val = assets.get_font("display", 22)
+        f_body = assets.get_font("body", 15)
+        f_small = assets.get_font("body", 13)
 
+        # Top celebration header
         draw_outlined_text(
             surface,
             "VAULT CONQUERED!",
             f_title,
-            (250, 204, 56),
-            (28, 31, 41),
-            (cx, self.card_rect.y + 46),
+            (255, 224, 98),
+            (14, 18, 28),
+            (cx, 54),
             center=True,
             outline_px=3,
         )
         r_surf = f_rank.render(f"Rank: {rank}", True, EMERALD_ACCENT)
-        surface.blit(r_surf, r_surf.get_rect(center=(cx, self.card_rect.y + 92)))
+        r_pill = pygame.Rect(cx - r_surf.get_width() // 2 - 22, 92, r_surf.get_width() + 44, 34)
+        draw_glass_panel(
+            surface, r_pill, (16, 30, 32, 232), (107, 230, 184, 210), radius=16, top_accent=False
+        )
+        surface.blit(r_surf, r_surf.get_rect(center=r_pill.center))
 
+        # Left Hero Diorama (grounded stone plinth + Vault Crest + Explorer + 3 arguing agents)
+        plinth_cx = self.card_rect.x + 200
+        plinth_y = 486
+        plinth = pygame.Rect(self.card_rect.x + 28, plinth_y, 344, 24)
+        draw_glass_panel(surface, plinth, (34, 40, 56, 245), (218, 178, 78, 215), radius=4, top_accent=True)
+
+        crest_glow = make_radial_glow_rgb(160, (250, 206, 86), peak=0.45)
+        surface.blit(
+            crest_glow,
+            crest_glow.get_rect(center=(plinth_cx + 48, plinth_y - 98)),
+            special_flags=pygame.BLEND_ADD,
+        )
+        crest = assets.get_scaled("sprites/vault_crest.png", 174, 176)
+        c_sh = self._atmosphere.get_shadow_ellipse(162, 16)
+        surface.blit(c_sh, c_sh.get_rect(center=(plinth_cx + 52, plinth_y + 2)))
+        surface.blit(crest, crest.get_rect(midbottom=(plinth_cx + 52, plinth_y + 4)))
+
+        exp_x = plinth_cx - 88
+        exp_sh = self._atmosphere.get_shadow_ellipse(56, 12)
+        surface.blit(exp_sh, exp_sh.get_rect(center=(exp_x, plinth_y + 2)))
+        exp_sp = assets.get_scaled("sprites/explorer.png", 72, 158)
+        exp_bob = int(round(math.sin(self._stats_anim_t * 2.4) * 3.0))
+        surface.blit(exp_sp, exp_sp.get_rect(midbottom=(exp_x, plinth_y + 2 + exp_bob)))
+
+        agent_specs = [
+            ("sprites/agent_spike.png", 66, 48, plinth_cx - 72, plinth_y - 238, 0.0),
+            ("sprites/agent_wall.png", 66, 44, plinth_cx + 32, plinth_y - 258, 1.4),
+            ("sprites/agent_hole.png", 66, 42, plinth_cx + 124, plinth_y - 216, 2.7),
+        ]
+        for path, aw, ah, ax, ay, ph in agent_specs:
+            ady = int(round(math.sin(self._stats_anim_t * 2.8 + ph) * 6.0))
+            asp = assets.get_scaled(path, aw, ah)
+            surface.blit(asp, asp.get_rect(center=(ax, ay + ady)))
+
+        # Right Run Summary & Epilogue column
+        rx = self.card_rect.x + 422
+        rw = self.card_rect.right - rx - 16
         progress = _result_progress(self._stats_anim_t)
         shown_deaths = _count_down_result(self.game_state.deaths, progress, 5)
         shown_time = self.game_state.elapsed_time + math.ceil(18 * (1.0 - progress))
-        t_elapsed = self.game_state.format_time(shown_time)
-        stats = f"Total Deaths: {shown_deaths}   |   Total Time: {t_elapsed}"
-        s_surf = f_body.render(stats, True, TEXT_LIGHT)
-        surface.blit(s_surf, s_surf.get_rect(center=(cx, self.card_rect.y + 132)))
-
         shown_total_gears = _count_up_result(total_gears, progress)
-        g_surf = f_gear.render(
-            f"Golden Gears Found: {shown_total_gears} / {TOTAL_GEARS}", True, (250, 219, 87)
-        )
-        surface.blit(g_surf, g_surf.get_rect(center=(cx, self.card_rect.y + 170)))
 
+        kpis = [
+            ("sprites/icon_skull.png", "TOTAL DEATHS", str(shown_deaths), (244, 132, 122)),
+            ("sprites/icon_timer.png", "TOTAL TIME", self.game_state.format_time(shown_time), TEXT_LIGHT),
+            (
+                "sprites/golden_gear.png",
+                "GEARS BANKED",
+                f"{shown_total_gears} / {TOTAL_GEARS}",
+                (252, 218, 86),
+            ),
+        ]
+        kgap = 12
+        kw = (rw - kgap * 2) // 3
+        ky = 166
+        for i, (ic_p, lbl, val, vcol) in enumerate(kpis):
+            krect = pygame.Rect(rx + i * (kw + kgap), ky, kw, 84)
+            draw_glass_panel(
+                surface, krect, (18, 23, 35, 235), (72, 86, 112, 215), radius=10, top_accent=True
+            )
+            ic = assets.get_scaled(ic_p, 18, 18)
+            surface.blit(ic, (krect.x + 12, krect.y + 12))
+            ls = f_kpi_lbl.render(lbl, True, TEXT_MUTED)
+            surface.blit(ls, (krect.x + 36, krect.y + 15))
+            vs = f_kpi_val.render(val, True, vcol)
+            surface.blit(vs, vs.get_rect(center=(krect.centerx, krect.y + 56)))
+
+        # Stage 6 summary card with 3 distinct metallic medal slots
+        st_rect = pygame.Rect(rx, 266, rw, 116)
+        draw_glass_panel(surface, st_rect, (16, 21, 33, 232), (82, 96, 124, 210), radius=10, top_accent=False)
         stage_stats = self.game_state.get_level_stat(self.game_state.current_level)
         stage_deaths = _count_down_result(self.game_state.level_deaths, progress, 5)
         stage_time = self.game_state.format_time(
@@ -1518,8 +2036,8 @@ class VictoryScreen:
             f"Gears: {stage_gears}/{GEARS_PER_LEVEL}   |   "
             f"Deaths: {stage_deaths}"
         )
-        s_summary = f_body.render(stage_summary, True, TEXT_LIGHT)
-        surface.blit(s_summary, s_summary.get_rect(center=(cx, self.card_rect.y + 206)))
+        surface.blit(f_body.render(stage_summary, True, TEXT_LIGHT), (st_rect.x + 18, st_rect.y + 18))
+
         if self.game_state.last_level_new_record:
             record = "NEW RECORD!"
             record_color = (108, 235, 178)
@@ -1532,21 +2050,30 @@ class VictoryScreen:
             record_deaths = str(raw_rd) if raw_rd >= 0 else "--"
             record = f"Best Stage: {record_gears} Gears   |   {record_time}   |   {record_deaths} Deaths"
             record_color = TEXT_MUTED
-        s_record = f_body.render(record, True, record_color)
-        surface.blit(s_record, s_record.get_rect(center=(cx, self.card_rect.y + 232)))
+        surface.blit(f_small.render(record, True, record_color), (st_rect.x + 18, st_rect.y + 48))
 
         award_gears = set(self.game_state.last_level_rating_gears)
-        _draw_rating_gears(
+        _draw_rating_medal_slots(
             surface,
             assets,
-            (cx, self.card_rect.y + 254),
-            len(award_gears),
-            size=25,
+            (st_rect.x + 92, st_rect.bottom - 24),
+            award_gears,
+            size=26,
+            spacing=44,
+            anim_t=self._stats_anim_t,
+            show_labels=False,
         )
 
-        ep_rect = pygame.Rect(self.card_rect.x + 36, self.card_rect.y + 294, self.card_rect.w - 72, 104)
+        # Styled Epilogue plaque with violet-gold accent bar
+        ep_rect = pygame.Rect(rx, 400, rw, 138)
         draw_glass_panel(
-            surface, ep_rect, (28, 31, 41, 225), (214, 107, 245, 217), radius=12, top_accent=False
+            surface, ep_rect, (22, 24, 38, 232), (186, 118, 236, 195), radius=10, top_accent=False
+        )
+        pygame.draw.rect(
+            surface,
+            (214, 118, 245),
+            pygame.Rect(ep_rect.x + 12, ep_rect.y + 18, 4, ep_rect.h - 36),
+            border_radius=2,
         )
         if total_gears >= TOTAL_GEARS:
             ep_txt = (
@@ -1560,10 +2087,10 @@ class VictoryScreen:
                 "and Hole insists the floor WAS there a second ago. "
                 f"({total_gears}/{TOTAL_GEARS} Gears found—replay stages to collect them all!)"
             )
-        ey = ep_rect.y + 10
-        for line in wrap_text(ep_txt, f_body, ep_rect.w - 36):
-            surface.blit(f_body.render(line, True, TEXT_LIGHT), (ep_rect.x + 18, ey))
-            ey += 25
+        ey = ep_rect.y + 20
+        for line in wrap_text(ep_txt, f_body, ep_rect.w - 48):
+            surface.blit(f_body.render(line, True, TEXT_LIGHT), (ep_rect.x + 28, ey))
+            ey += 26
 
         self.again_btn.render(surface, assets.get_font("display", 16))
         self.levels_btn.render(surface, assets.get_font("display", 15))
@@ -1580,25 +2107,26 @@ class LevelClearScreen:
         self.on_next = on_next
         self.on_replay = on_replay
         self.on_main_menu = on_main_menu
-        self.card_rect = pygame.Rect((VIEWPORT_W - 820) // 2, 70, 820, 580)
+        self.card_rect = pygame.Rect((VIEWPORT_W - 960) // 2, 152, 960, 492)
         self._stats_anim_t = 0.0
-        btn_y = self.card_rect.bottom - 60
+        self._atmosphere = VaultAtmosphere(seed=202, particle_count=28)
+        btn_y = self.card_rect.bottom - 18
         self.next_btn = Button(
-            pygame.Rect(self.card_rect.x + 74, btn_y, 200, 42),
+            pygame.Rect(VIEWPORT_W // 2 - 320, btn_y, 198, 44),
             "Next Stage",
             self._next_stage,
             style="gold",
             font_size=16,
         )
         self.replay_btn = Button(
-            pygame.Rect(self.card_rect.x + 310, btn_y, 200, 42),
+            pygame.Rect(VIEWPORT_W // 2 - 99, btn_y, 198, 44),
             "Replay Stage",
             self._replay_stage,
             style="glass",
             font_size=16,
         )
         self.menu_btn = Button(
-            pygame.Rect(self.card_rect.x + 546, btn_y, 200, 42),
+            pygame.Rect(VIEWPORT_W // 2 + 122, btn_y, 198, 44),
             "Main Menu",
             self._main_menu,
             style="glass",
@@ -1658,103 +2186,132 @@ class LevelClearScreen:
 
     def update(self, mouse_pos: tuple[int, int], delta: float = 0.0) -> None:
         self._stats_anim_t += delta
+        self._atmosphere.update(delta)
         for btn in self._buttons:
             btn.update_hover(mouse_pos)
         self._sync_focus()
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        bg = assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
-        surface.blit(bg, (0, 0))
-        _draw_dim_backdrop(surface, 135)
-        draw_glass_panel(surface, self.card_rect, PANEL_BG, PANEL_BORDER, radius=12)
+        self._atmosphere.render(surface, assets, accent_rgb=(248, 202, 82), glow_center=(0.31, 0.42))
 
         level = self.game_state.current_level
         info = self.game_state.get_level_info(level)
-        f_title = assets.get_font("display", 38)
-        f_stage = assets.get_font("display", 21)
-        f_body = assets.get_font("body", 16)
-        f_stat = assets.get_font("display", 18)
+        f_title = assets.get_font("display", 44)
+        f_stage = assets.get_font("display", 19)
+        f_body = assets.get_font("body", 15)
+        f_kpi_lbl = assets.get_font("display", 11)
+        f_kpi_val = assets.get_font("display", 24)
 
+        cx = VIEWPORT_W // 2
         draw_outlined_text(
             surface,
             "STAGE CLEARED!",
             f_title,
             GOLD_ACCENT,
             (13, 18, 25),
-            (self.card_rect.centerx, self.card_rect.y + 48),
+            (cx, 56),
             center=True,
+            outline_px=3,
         )
         stage = f"Stage {level}: {info.get('name', '')}"
         stage_surf = f_stage.render(stage, True, TEXT_LIGHT)
-        surface.blit(stage_surf, stage_surf.get_rect(center=(self.card_rect.centerx, self.card_rect.y + 92)))
+        surface.blit(stage_surf, stage_surf.get_rect(center=(cx, 102)))
 
-        stat_box = pygame.Rect(self.card_rect.x + 38, self.card_rect.y + 122, self.card_rect.w - 76, 98)
-        draw_glass_panel(surface, stat_box, SUBPANEL_BG, SUBPANEL_BORDER, radius=9, top_accent=False)
+        if self.game_state.last_level_new_record:
+            rec_s = assets.get_font("display", 13).render("NEW RECORD!", True, (108, 235, 178))
+            r_pill = pygame.Rect(cx - rec_s.get_width() // 2 - 16, 124, rec_s.get_width() + 32, 24)
+            draw_glass_panel(
+                surface, r_pill, (16, 34, 30, 235), (108, 235, 178, 220), radius=12, top_accent=False
+            )
+            surface.blit(rec_s, rec_s.get_rect(center=r_pill.center))
+
+        # Left column: Explorer showcase + 3 Bronze/Silver/Gold medal slots
+        left_cx = self.card_rect.x + 195
+        exp_halo = make_radial_glow_rgb(130, (250, 206, 86), peak=0.38)
+        surface.blit(exp_halo, exp_halo.get_rect(center=(left_cx, 286)), special_flags=pygame.BLEND_ADD)
+        exp_sh = self._atmosphere.get_shadow_ellipse(64, 14)
+        surface.blit(exp_sh, exp_sh.get_rect(center=(left_cx, 386)))
+        exp_sp = assets.get_scaled("sprites/explorer.png", 80, 176)
+        exp_bob = int(round(math.sin(self._stats_anim_t * 2.5) * 3.5))
+        surface.blit(exp_sp, exp_sp.get_rect(midbottom=(left_cx, 388 + exp_bob)))
+
+        award_gears = set(self.game_state.last_level_rating_gears)
+        _draw_rating_medal_slots(
+            surface,
+            assets,
+            (left_cx, 480),
+            award_gears,
+            size=60,
+            spacing=114,
+            anim_t=self._stats_anim_t,
+            show_labels=True,
+        )
+
+        # Right column: 3 beveled KPI cards + Stage Objectives panel
+        rx = self.card_rect.x + 416
+        rw = self.card_rect.right - rx - 16
         progress = _result_progress(self._stats_anim_t)
         shown_time = self.game_state.level_elapsed_time + math.ceil(18 * (1.0 - progress))
         shown_gears = _count_up_result(self.game_state.last_level_gear_count, progress)
         shown_deaths = _count_down_result(self.game_state.level_deaths, progress, 5)
-        stats = [
-            ("TIME", self.game_state.format_time(shown_time)),
-            ("GEARS", f"{shown_gears} / {GEARS_PER_LEVEL}"),
-            ("DEATHS", str(shown_deaths)),
+
+        kpis = [
+            ("sprites/icon_timer.png", "TIME", self.game_state.format_time(shown_time), TEXT_LIGHT),
+            ("sprites/golden_gear.png", "GEARS", f"{shown_gears} / {GEARS_PER_LEVEL}", GOLD_ACCENT),
+            ("sprites/icon_skull.png", "DEATHS", str(shown_deaths), (244, 132, 122)),
         ]
-        stat_w = stat_box.w // 3
-        for i, (label, value) in enumerate(stats):
-            stat_x = stat_box.x + stat_w * i + stat_w // 2
-            label_surf = f_body.render(label, True, TEXT_MUTED)
-            val_surf = f_stat.render(value, True, GOLD_ACCENT if label == "GEARS" else TEXT_LIGHT)
-            surface.blit(label_surf, label_surf.get_rect(center=(stat_x, stat_box.y + 30)))
-            surface.blit(val_surf, val_surf.get_rect(center=(stat_x, stat_box.y + 68)))
+        kgap = 14
+        kw = (rw - kgap * 2) // 3
+        ky = 200
+        for i, (ic_p, lbl, val, vcol) in enumerate(kpis):
+            krect = pygame.Rect(rx + i * (kw + kgap), ky, kw, 108)
+            draw_glass_panel(
+                surface, krect, (18, 23, 35, 235), (78, 92, 118, 215), radius=10, top_accent=True
+            )
+            ic = assets.get_scaled(ic_p, 20, 20)
+            surface.blit(ic, (krect.x + 14, krect.y + 14))
+            surface.blit(f_kpi_lbl.render(lbl, True, TEXT_MUTED), (krect.x + 40, krect.y + 18))
+            vs = f_kpi_val.render(val, True, vcol)
+            surface.blit(vs, vs.get_rect(center=(krect.centerx, krect.y + 70)))
 
         max_deaths, max_time = LEVEL_GEAR_THRESHOLDS[level - 1]
-        award_gears = set(self.game_state.last_level_rating_gears)
-        _draw_rating_gears(
-            surface,
-            assets,
-            (self.card_rect.centerx, self.card_rect.y + 270),
-            len(award_gears),
-            size=58,
-        )
-        objective_rect = pygame.Rect(
-            self.card_rect.x + 60,
-            self.card_rect.y + 312,
-            self.card_rect.w - 120,
-            158,
-        )
+        objective_rect = pygame.Rect(rx, 332, rw, 208)
         draw_glass_panel(
-            surface,
-            objective_rect,
-            SUBPANEL_BG,
-            SUBPANEL_BORDER,
-            radius=9,
-            top_accent=False,
+            surface, objective_rect, (16, 21, 33, 235), (214, 173, 76, 175), radius=10, top_accent=True
         )
+        hdr_s = assets.get_font("display", 12).render("STAGE MEDAL OBJECTIVES", True, GOLD_ACCENT)
+        surface.blit(hdr_s, (objective_rect.x + 22, objective_rect.y + 20))
+        pygame.draw.line(
+            surface,
+            (54, 64, 84),
+            (objective_rect.x + 22, objective_rect.y + 44),
+            (objective_rect.right - 22, objective_rect.y + 44),
+            1,
+        )
+
         objectives = [
-            (True, "Clear the level"),
-            ("silver" in award_gears, "Collect all 3 level gears"),
+            ("bronze", True, "Clear the level"),
+            ("silver", "silver" in award_gears, "Collect all 3 level gears"),
             (
+                "gold",
                 "gold" in award_gears,
                 f"Finish within {self.game_state.format_time(max_time)} with "
                 f"{max_deaths} {'death' if max_deaths == 1 else 'deaths'} or fewer",
             ),
         ]
-        for i, (completed, description) in enumerate(objectives):
+        for i, (tier, completed, description) in enumerate(objectives):
             color = (103, 226, 151) if completed else (238, 105, 105)
-            y = objective_rect.y + 25 + i * 34
-            desc_surf = f_body.render(description, True, color)
-            surface.blit(desc_surf, (objective_rect.x + 20, y))
-            mark_x = objective_rect.right - 30
+            row_y = objective_rect.y + 62 + i * 44
+            _draw_rating_gear(surface, assets, (objective_rect.x + 34, row_y + 11), tier, completed, size=20)
+            desc_surf = f_body.render(description, True, TEXT_LIGHT if completed else (178, 184, 198))
+            surface.blit(desc_surf, (objective_rect.x + 56, row_y + 1))
+            mark_x = objective_rect.right - 32
             if completed:
-                pygame.draw.line(surface, color, (mark_x - 8, y + 9), (mark_x - 2, y + 15), 3)
-                pygame.draw.line(surface, color, (mark_x - 2, y + 15), (mark_x + 9, y + 2), 3)
+                pygame.draw.line(surface, color, (mark_x - 8, row_y + 11), (mark_x - 2, row_y + 17), 3)
+                pygame.draw.line(surface, color, (mark_x - 2, row_y + 17), (mark_x + 9, row_y + 4), 3)
             else:
-                pygame.draw.line(surface, color, (mark_x - 7, y + 4), (mark_x + 7, y + 18), 3)
-                pygame.draw.line(surface, color, (mark_x + 7, y + 4), (mark_x - 7, y + 18), 3)
-
-        if self.game_state.last_level_new_record:
-            rec = f_stage.render("NEW RECORD!", True, (108, 235, 178))
-            surface.blit(rec, rec.get_rect(center=(self.card_rect.centerx, objective_rect.bottom - 16)))
+                pygame.draw.line(surface, color, (mark_x - 7, row_y + 5), (mark_x + 7, row_y + 19), 3)
+                pygame.draw.line(surface, color, (mark_x + 7, row_y + 5), (mark_x - 7, row_y + 19), 3)
 
         self.next_btn.render(surface, assets.get_font("display", 16))
         self.replay_btn.render(surface, assets.get_font("display", 16))

@@ -3342,10 +3342,42 @@ class TrapDirector:
     # ------------------------------------------------------------------
     def _deoverlap_agent_bubbles(self) -> None:
         visible_agents = [ag for ag in self.agents if ag.speech_bubble.visible]
-        if len(visible_agents) < 2:
+        if not visible_agents:
             return
         pad_x = 8.0
         pad_y = 6.0
+
+        # Pass 1: Nudge bubbles clear of sibling agent sprites, gears, and moving platforms
+        for idx, ag in enumerate(visible_agents):
+            bi = ag.speech_bubble
+            ri = bi.get_screen_rect()
+            obstacles: list[RectF] = []
+            for other_idx, other in enumerate(self.agents):
+                if other is ag:
+                    continue
+                obstacles.append(RectF(other.position.x - 28.0, other.position.y - 26.0, 56.0, 52.0))
+            for g in self.golden_gears:
+                if not getattr(g, "collected", False) and getattr(g, "visible", True):
+                    obstacles.append(RectF(g.position.x - 18.0, g.position.y - 18.0, 36.0, 36.0))
+            for pl in self.platforms:
+                if getattr(pl, "visible", True):
+                    obstacles.append(RectF(pl.position.x - 52.0, pl.position.y - 14.0, 104.0, 28.0))
+
+            for obs in obstacles:
+                if not ri.intersects(obs):
+                    continue
+                # Prefer nudging upward above obstacle; if too close to top HUD, nudge below
+                up_top = obs.top - ri.h - pad_y
+                if up_top >= bi.SAFE_TOP:
+                    bi.set_screen_rect_pos(ri.left, up_top, ag.position)
+                else:
+                    bi.set_screen_rect_pos(ri.left, obs.bottom + pad_y, ag.position)
+                ri = bi.get_screen_rect()
+
+        if len(visible_agents) < 2:
+            return
+
+        # Pass 2: Pairwise bubble-vs-bubble separation (guarantees zero bubble overlaps)
         visible_agents.sort(
             key=lambda ag: (
                 ag.speech_bubble.get_screen_rect().center.y,

@@ -411,6 +411,28 @@ def test_dynamic_trap_variety_across_all_six_levels() -> None:
             assert len(set(btn_spike_layouts)) >= 3, f"L2 button spikes too static: {btn_spike_layouts}"
 
 
+def test_speech_bubble_avoids_sibling_agent_sprite() -> None:
+    assets = AssetManager(headless=True)
+    audio = AudioManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False), audio=audio)
+    d = TrapDirector(1, gs, audio, assets, rng=random.Random(19))
+    assert len(d.agents) >= 2
+
+    speaker, sibling = d.agents[0], d.agents[1]
+    speaker.set_anchor_immediate(Vec2(400.0, 320.0))
+    sibling.set_anchor_immediate(Vec2(400.0, 270.0))
+    for ag in d.agents[2:]:
+        ag.speech_bubble.hide_immediate()
+    speaker.show_callout("Watch out!", duration=2.0, force=True)
+    speaker.speech_bubble.update(0.25, speaker.position)
+
+    sib_sprite_rect = RectF(sibling.position.x - 26.0, sibling.position.y - 24.0, 52.0, 48.0)
+    assert speaker.speech_bubble.get_screen_rect().intersects(sib_sprite_rect)
+    d._deoverlap_agent_bubbles()
+    assert not speaker.speech_bubble.get_screen_rect().intersects(sib_sprite_rect)
+
+
+
 
 
 

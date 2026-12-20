@@ -598,5 +598,110 @@ def test_dynamic_labels_victory_sentinels_and_reduce_flash_setting() -> None:
     assert gs_reloaded.reduce_flash_enabled is True
 
 
+def test_settings_and_controls_keyboard_navigation() -> None:
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    gs.set_game_sound_volume(0.5)
+    gs.set_music_volume(0.5)
+    dummy_audio = SimpleNamespace(play_sfx=lambda *_a, **_k: None)
+
+    modal = SettingsModal(gs, dummy_audio, allow_reset=True)
+    modal.open()
+    # Focus starts on "sound" slider; Left/Right adjusts by 0.10
+    assert modal._set_rows[modal._set_focus_idx] == "sound"
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT), (0, 0))
+    assert abs(gs.game_sound_volume - 0.6) < 1e-4
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT), (0, 0))
+    assert abs(gs.game_sound_volume - 0.5) < 1e-4
+    modal.render(canvas, assets)
+
+    # Down to "music" -> Right adjusts music volume
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    assert modal._set_rows[modal._set_focus_idx] == "music"
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT), (0, 0))
+    assert abs(gs.music_volume - 0.6) < 1e-4
+
+    # Down to "reduce_flash" (sound->music->fullscreen->shake->reduce_flash)
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    assert modal._set_rows[modal._set_focus_idx] == "reduce_flash"
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert gs.reduce_flash_enabled is True
+    modal.render(canvas, assets)
+
+    # Open Controls sub-modal via keyboard & verify Esc cancels listening without closing
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    assert modal._set_rows[modal._set_focus_idx] == "controls"
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert modal._controls_open is True
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert modal._listening_action == modal._ctrl_rows[0]
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), (0, 0))
+    assert modal._listening_action is None
+    assert modal._controls_open is True
+    modal.render(canvas, assets)
+
+    # Esc now returns to Settings modal cleanly
+    modal.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), (0, 0))
+    assert modal._controls_open is False
+    assert modal._settings_open is True
+
+
+def test_story_pip_nav_and_phase3_screens_render() -> None:
+    from trust_issues.ui.screens import LevelClearScreen, PauseOverlay, StoryIntroScreen, VictoryScreen
+
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    gs.current_level = 1
+    gs.last_level_rating_gears = ["bronze", "silver"]
+    gs.last_level_gear_count = 3
+    gs.last_level_new_record = True
+    dummy_audio = SimpleNamespace(play_sfx=lambda *_a, **_k: None)
+
+    story = StoryIntroScreen(gs, dummy_audio, on_finish=lambda: None)  # type: ignore[arg-type]
+    story.update(0.3, (0, 0))
+    story.render(canvas, assets)
+    assert len(story._pip_rects) == 4
+    # Click pip 2 (index 2) to jump directly
+    p2 = story._pip_rects[2].center
+    assert story.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=p2), p2) is True
+    assert story._beat_idx == 2
+    assert story.prev_btn.visible is True
+    # Left arrow steps back to beat 1
+    assert story.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT), (0, 0)) is True
+    assert story._beat_idx == 1
+    story.update(0.3, (0, 0))
+    story.render(canvas, assets)
+
+    # Pause blade, LevelClear 2-column showcase, Victory diorama all render cleanly
+    po = PauseOverlay(
+        gs,
+        dummy_audio,  # type: ignore[arg-type]
+        on_resume=lambda: None,
+        on_restart=lambda: None,
+        on_select_level=lambda _l: None,
+        on_main_menu=lambda: None,
+    )
+    po.open()
+    po.update((0, 0), 0.3)
+    po.render(canvas, assets)
+
+    lc = LevelClearScreen(gs, dummy_audio, lambda: None, lambda: None, lambda: None)  # type: ignore[arg-type]
+    lc.start_stats_animation()
+    lc.update((0, 0), 1.5)
+    lc.render(canvas, assets)
+
+    vs = VictoryScreen(gs, dummy_audio, lambda: None, lambda _l: None, lambda: None)  # type: ignore[arg-type]
+    vs.start_stats_animation()
+    vs.update((0, 0), 1.5)
+    vs.render(canvas, assets)
+
+
+
 
 

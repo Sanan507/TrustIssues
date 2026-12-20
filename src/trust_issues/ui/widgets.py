@@ -25,6 +25,11 @@ _GRAD_CACHE: dict[
     pygame.Surface,
 ] = {}
 _GRAD_CACHE_MAX = 128
+_PANEL_CACHE: dict[
+    tuple[int, int, tuple[int, int, int, int], tuple[int, int, int, int], int, bool],
+    pygame.Surface,
+] = {}
+_PANEL_CACHE_MAX = 64
 
 
 def _clamp_ch(v: int) -> int:
@@ -105,22 +110,26 @@ def draw_glass_panel(
     if rect.w < 2 or rect.h < 2:
         return
     r = max(0, min(radius, min(rect.w, rect.h) // 2))
+    pkey = (rect.w, rect.h, bg_rgba, border_rgba, r, top_accent)
+    cached_panel = _PANEL_CACHE.get(pkey)
+    if cached_panel is not None:
+        surface.blit(cached_panel, (rect.x - 10, rect.y - 7))
+        return
 
-    # Layered soft drop shadow
-    shadow_surf = pygame.Surface((rect.w + 20, rect.h + 20), pygame.SRCALPHA)
+    # Bake drop shadow + gradient body + bevel border + rivets once into padded SRCALPHA surface
+    panel_surf = pygame.Surface((rect.w + 20, rect.h + 20), pygame.SRCALPHA)
     pygame.draw.rect(
-        shadow_surf,
+        panel_surf,
         (4, 6, 10, 62),
         pygame.Rect(10, 15, rect.w, rect.h),
         border_radius=r + 1,
     )
     pygame.draw.rect(
-        shadow_surf,
+        panel_surf,
         (4, 6, 10, 96),
         pygame.Rect(10, 11, rect.w, rect.h),
         border_radius=r,
     )
-    surface.blit(shadow_surf, (rect.x - 10, rect.y - 7))
 
     # Rich vertical stone-obsidian gradient
     top_col = _shift_rgba(bg_rgba, 16)
@@ -158,10 +167,16 @@ def draw_glass_panel(
         )
         pygame.draw.line(body, bright_top, (r, 1), (rect.w - r - 1, 1), 1)
 
-    surface.blit(body, rect.topleft)
+    panel_surf.blit(body, (10, 7))
 
     if rect.w >= 140 and rect.h >= 64:
-        _draw_brass_rivets(surface, rect, alpha=min(210, border_rgba[3]))
+        local_rect = pygame.Rect(10, 7, rect.w, rect.h)
+        _draw_brass_rivets(panel_surf, local_rect, alpha=min(210, border_rgba[3]))
+
+    if len(_PANEL_CACHE) >= _PANEL_CACHE_MAX:
+        _PANEL_CACHE.clear()
+    _PANEL_CACHE[pkey] = panel_surf
+    surface.blit(panel_surf, (rect.x - 10, rect.y - 7))
 
 
 def draw_outlined_text(
