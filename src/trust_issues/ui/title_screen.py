@@ -172,6 +172,9 @@ class TitleScreen:
         self._grade_cache: pygame.Surface | None = None
         self._amber_glow_cache: pygame.Surface | None = None
         self._shafts_cache: list[pygame.Surface] | None = None
+        self._shafts_combined_cache: pygame.Surface | None = None
+        self._menu_text_cache: dict[tuple[str, str, tuple[int, int, int]], pygame.Surface] = {}
+        self._footer_cache: pygame.Surface | None = None
         self._glow_dot_cache: dict[tuple[int, bool], pygame.Surface] = {}
         self._agent_glow_cache: dict[tuple[int, int, int], pygame.Surface] = {}
         self._logo_cache: pygame.Surface | None = None
@@ -444,6 +447,32 @@ class TitleScreen:
         self._shafts_cache = shafts
         return shafts
 
+    def _ensure_shafts_combined(self) -> pygame.Surface:
+        if self._shafts_combined_cache is not None:
+            return self._shafts_combined_cache
+        combined = pygame.Surface((VIEWPORT_W, VIEWPORT_H), pygame.SRCALPHA)
+        for shaft in self._ensure_shafts():
+            combined.blit(shaft, (0, 0))
+        self._shafts_combined_cache = combined
+        return combined
+
+    def _get_menu_text(
+        self,
+        font: pygame.font.Font,
+        kind: str,
+        text: str,
+        color: tuple[int, int, int],
+    ) -> pygame.Surface:
+        key = (kind, text, color)
+        cached = self._menu_text_cache.get(key)
+        if cached is not None:
+            return cached
+        surf = font.render(text, True, color)
+        if len(self._menu_text_cache) >= 64:
+            self._menu_text_cache.clear()
+        self._menu_text_cache[key] = surf
+        return surf
+
     def _get_glow_dot(self, radius: int, warm: bool) -> pygame.Surface:
         key = (radius, warm)
         cached = self._glow_dot_cache.get(key)
@@ -610,11 +639,9 @@ class TitleScreen:
         surface.blit(self._grade_cache, (0, 0))
         surface.blit(self._amber_glow_cache, (0, 0), special_flags=pygame.BLEND_ADD)
 
-        shafts = self._ensure_shafts()
-        for i, shaft in enumerate(shafts):
-            a = int(55 + 25 * math.sin(self._t * 0.7 + i * 1.4))
-            shaft.set_alpha(a)
-            surface.blit(shaft, (int(round(self._parallax_x * -4.0)), 0))
+        shafts = self._ensure_shafts_combined()
+        shafts.set_alpha(int(62 + 18 * math.sin(self._t * 0.65)))
+        surface.blit(shafts, (int(round(self._parallax_x * -4.0)), 0))
 
     def _render_particles(self, surface: pygame.Surface) -> None:
         px_off = self._parallax_x * -14.0 * 0.6
@@ -708,11 +735,11 @@ class TitleScreen:
             return
         x = self._LOGO_X
         y = int(round(104 - (1.0 - k) * 24.0))
-        frame = logo.copy()
 
         # Subtle diagonal metallic glint sweeping across the logo every ~5s
         glint_t = self._t % 5.0
         if 0.6 <= glint_t <= 1.45 and k > 0.9:
+            frame = logo.copy()
             u = (glint_t - 0.6) / 0.85
             lw, lh = frame.get_size()
             if self._glint_surf is None:
@@ -724,9 +751,12 @@ class TitleScreen:
             pygame.draw.polygon(gs, (255, 250, 224, 92), poly)
             gs.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
             frame.blit(gs, (0, 0))
-
-        frame.set_alpha(int(255 * k))
-        surface.blit(frame, (x, y))
+            if k < 0.999:
+                frame.set_alpha(int(255 * k))
+            surface.blit(frame, (x, y))
+        else:
+            logo.set_alpha(int(255 * k) if k < 0.999 else 255)
+            surface.blit(logo, (x, y))
 
     def _render_menu(self, surface: pygame.Surface, assets: AssetManager) -> None:
         f_pri = assets.get_font("display", 30)
@@ -768,10 +798,10 @@ class TitleScreen:
                 fg = _lerp_rgb((150, 160, 178), (255, 240, 205), a)
 
             lbl_y = cy - (5 if kind == "primary" else 0)
-            sh = font.render(label, True, (8, 10, 16))
+            sh = self._get_menu_text(font, f"{kind}_sh", label, (8, 10, 16))
             sh.set_alpha(int(alpha * 0.85))
             surface.blit(sh, sh.get_rect(midleft=(x, lbl_y + 2)))
-            lbl = font.render(label, True, fg)
+            lbl = self._get_menu_text(font, kind, label, fg)
             lbl.set_alpha(alpha)
             surface.blit(lbl, lbl.get_rect(midleft=(x, lbl_y)))
 
@@ -782,7 +812,7 @@ class TitleScreen:
                     else "Begin the expedition"
                 )
                 cap_col = _lerp_rgb((158, 142, 104), (232, 194, 108), a)
-                cap = f_sub.render(caption, True, cap_col)
+                cap = self._get_menu_text(f_sub, "cap", caption, cap_col)
                 cap.set_alpha(alpha)
                 surface.blit(cap, (x + 2, lbl_y + 15))
 
@@ -790,15 +820,14 @@ class TitleScreen:
         k = _ease_out_cubic((self._intro_t - 0.85) / 0.45)
         if k <= 0.01:
             return
-        strip = pygame.Surface((VIEWPORT_W, 44), pygame.SRCALPHA)
-        f_ver = assets.get_font("mono", 12)
-
-        # Version right-aligned
-        ver = f_ver.render("v0.1.0", True, (132, 144, 166))
-        strip.blit(ver, ver.get_rect(midright=(VIEWPORT_W - 32, 28)))
-
-        strip.set_alpha(int(255 * k))
-        surface.blit(strip, (0, VIEWPORT_H - 44))
+        if self._footer_cache is None:
+            strip = pygame.Surface((VIEWPORT_W, 44), pygame.SRCALPHA)
+            f_ver = assets.get_font("mono", 12)
+            ver = f_ver.render("v0.1.0", True, (132, 144, 166))
+            strip.blit(ver, ver.get_rect(midright=(VIEWPORT_W - 32, 28)))
+            self._footer_cache = strip
+        self._footer_cache.set_alpha(int(255 * k))
+        surface.blit(self._footer_cache, (0, VIEWPORT_H - 44))
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         self._render_background(surface, assets)

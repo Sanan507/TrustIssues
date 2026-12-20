@@ -26,7 +26,7 @@ from .entities import (
     TrapWall,
 )
 from .level_loader import load_level_data
-from .math_utils import RectF, Vec2, clamp, clampi, lerpf
+from .math_utils import RectF, Vec2, clamp, clampi
 from .stage_themes import (
     StageTheme,
     apply_stage_theme_to_bg,
@@ -284,8 +284,11 @@ class TrapDirector:
         self._gravity_cooldown: float = 0.0
         self._rewind_lock: float = 0.0
         self._shake_strength: float = 0.0
+        self._shake_trauma: float = 0.0
+        self._shake_time: float = 0.0
         self.camera_offset: Vec2 = Vec2(0.0, 0.0)
         self._grav_flash_alpha: float = 0.0
+        self._grav_flash_surf: pygame.Surface | None = None
         self._grav_banner_text: str = ""
         self._grav_banner_visible: bool = False
 
@@ -2310,6 +2313,43 @@ class TrapDirector:
                     solids.append((sr, st))
         return solids
 
+    def add_shake_trauma(self, amount: float) -> None:
+        if not self.game_state.screen_shake_enabled:
+            return
+        self._shake_trauma = clamp(self._shake_trauma + float(amount), 0.0, 1.0)
+
+    def trigger_feedback(self, tier: str) -> None:
+        if tier == "small":
+            self.add_shake_trauma(0.18)
+        elif tier == "medium":
+            self.add_shake_trauma(0.48)
+            if not self.assets.headless:
+                self.hitstop_timer = max(self.hitstop_timer, 0.04)
+        elif tier == "large":
+            self.add_shake_trauma(0.88)
+            if not self.assets.headless:
+                self.hitstop_timer = max(self.hitstop_timer, 0.065)
+
+    def tick_realtime_fx(self, dt: float) -> None:
+        """Advance shake and flash decay in real time (runs even during hitstop)."""
+        self._shake_time += dt
+        if self._grav_flash_alpha > 0.0:
+            self._grav_flash_alpha = max(0.0, self._grav_flash_alpha - dt * 1.9)
+
+        if self._shake_trauma > 0.0 and self.game_state.screen_shake_enabled:
+            self._shake_trauma = max(0.0, self._shake_trauma - dt * 1.8)
+        if self._shake_trauma > 0.001 and self.game_state.screen_shake_enabled:
+            mag = (self._shake_trauma * self._shake_trauma) * 14.0
+            t = self._shake_time
+            ox = (math.sin(t * 47.3) * 0.65 + math.sin(t * 89.7 + 1.3) * 0.35) * mag
+            oy = (math.sin(t * 53.1 + 2.1) * 0.65 + math.sin(t * 97.3 + 0.7) * 0.35) * mag
+            self._shake_strength = mag
+            self.camera_offset = Vec2(ox, oy)
+        else:
+            self._shake_trauma = 0.0
+            self._shake_strength = 0.0
+            self.camera_offset = Vec2(0.0, 0.0)
+
     def step(
         self,
         delta: float,
@@ -2336,18 +2376,7 @@ class TrapDirector:
             for fn in ready:
                 fn()
 
-        if self._grav_flash_alpha > 0.0:
-            self._grav_flash_alpha = max(0.0, self._grav_flash_alpha - delta * 1.9)
-
-        if self._shake_strength > 0.1 and self.game_state.screen_shake_enabled:
-            self._shake_strength = lerpf(self._shake_strength, 0.0, 14.0 * delta)
-            self.camera_offset = Vec2(
-                self.rng.uniform(-self._shake_strength, self._shake_strength),
-                self.rng.uniform(-self._shake_strength, self._shake_strength),
-            )
-        else:
-            self._shake_strength = 0.0
-            self.camera_offset = Vec2(0.0, 0.0)
+        self.tick_realtime_fx(delta)
 
         self._coord_cooldown = max(0.0, self._coord_cooldown - delta)
         self._laugh_cooldown = max(0.0, self._laugh_cooldown - delta)
@@ -2457,8 +2486,7 @@ class TrapDirector:
             if gear.check_pickup(p_aabb, self.player.is_dead, self.player.is_locked):
                 if self.particles is not None:
                     self.particles.emit_sparkle(gear.position, color=(252, 214, 78), count=14)
-                if not self.assets.headless:
-                    self.hitstop_timer = max(self.hitstop_timer, 0.045)
+                self.trigger_feedback("medium")
 
         # Exit Portal check
         for portal in self.exit_portals:
@@ -3065,7 +3093,8 @@ class TrapDirector:
     def _trigger_gravity_flip(self, agent_label: str) -> None:
         self._grav_banner_text = f"{agent_label.upper()} LAUGHED — GRAVITY FLIPPING!"
         self._grav_banner_visible = True
-        self._grav_flash_alpha = 0.26
+        reduce_flash = bool(getattr(self.game_state, "reduce_flash_enabled", False))
+        self._grav_flash_alpha = 0.11 if reduce_flash else 0.26
         self.audio.play_sfx("telegraph", 0.0)
 
         def _flip() -> None:
@@ -3076,8 +3105,8 @@ class TrapDirector:
             if self.game_state.bot_player_enabled:
                 self._repath_bot_from_current(force=True)
             self.audio.play_sfx("gravity", 0.04)
-            if self.game_state.screen_shake_enabled:
-                self._shake_strength = 6.0
+            trauma = 0.25 if bool(getattr(self.game_state, "reduce_flash_enabled", False)) else 0.50
+            self.add_shake_trauma(trauma)
             self.game_state.post_agent_feed(
                 "Gravity Flip!",
                 "Upside-down!" if new_dir < 0 else "Right-side up!",
@@ -3133,11 +3162,7 @@ class TrapDirector:
             burst_y = self.player.position.y - 23.0 * float(self.player.gravity_dir)
             death_col = (214, 107, 245) if self.player.gravity_dir < 0 else (242, 92, 79)
             self.particles.emit_death(Vec2(self.player.position.x, burst_y), color=death_col, count=18)
-        if not self.assets.headless:
-            self.hitstop_timer = max(self.hitstop_timer, 0.045)
-
-        if self.game_state.screen_shake_enabled:
-            self._shake_strength = 11.0
+        self.trigger_feedback("large")
         if reason == "pit":
             self.game_state.post_agent_feed("Hole Agent", "Watch that bottomless drop!", (245, 158, 51))
         else:
@@ -3463,9 +3488,10 @@ class TrapDirector:
 
         # Gravity flash + banner
         if self._grav_flash_alpha > 0.01:
-            flash = pygame.Surface((VIEWPORT_W, VIEWPORT_H), pygame.SRCALPHA)
-            flash.fill((173, 64, 235, int(clamp(self._grav_flash_alpha, 0.0, 1.0) * 255)))
-            surface.blit(flash, (0, 0))
+            if self._grav_flash_surf is None:
+                self._grav_flash_surf = pygame.Surface((VIEWPORT_W, VIEWPORT_H), pygame.SRCALPHA)
+            self._grav_flash_surf.fill((173, 64, 235, int(clamp(self._grav_flash_alpha, 0.0, 1.0) * 255)))
+            surface.blit(self._grav_flash_surf, (0, 0))
 
         if self._grav_banner_visible and self._grav_banner_text:
             font = self.assets.get_font("display", 28)

@@ -145,10 +145,20 @@ class LevelSelectModal:
             font_size=14,
         )
         self._stage_buttons: list[tuple[int, Button]] = []
+        self._focus_idx: int = 0
+        self._badge_gear_surf: pygame.Surface | None = None
         self.refresh()
+
+    def _sync_focus(self) -> None:
+        max_idx = max(0, min(self.game_state.unlocked_level, NUM_LEVELS) - 1)
+        self._focus_idx = clampi(self._focus_idx, 0, max_idx)
+        for idx, (_lvl, btn) in enumerate(self._stage_buttons):
+            btn.focused = idx == self._focus_idx and not btn.disabled
 
     def open(self) -> None:
         self.refresh()
+        self._focus_idx = max(0, min(self.game_state.unlocked_level - 1, NUM_LEVELS - 1))
+        self._sync_focus()
         self.visible = True
 
     def close(self) -> None:
@@ -183,6 +193,7 @@ class LevelSelectModal:
                 disabled=not is_unlocked,
             )
             self._stage_buttons.append((lvl, btn))
+        self._sync_focus()
 
     def _pick(self, lvl: int) -> None:
         self.audio.play_sfx("button")
@@ -192,6 +203,43 @@ class LevelSelectModal:
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
         if not self.visible:
             return False
+        if event.type == pygame.KEYDOWN:
+            max_idx = max(0, min(self.game_state.unlocked_level, NUM_LEVELS) - 1)
+            if event.key in (pygame.K_ESCAPE, pygame.K_p):
+                self.close()
+                return True
+            if event.key in (pygame.K_LEFT, pygame.K_a):
+                if self._focus_idx > 0:
+                    self._focus_idx -= 1
+                    self._sync_focus()
+                return True
+            if event.key in (pygame.K_RIGHT, pygame.K_d):
+                if self._focus_idx < max_idx:
+                    self._focus_idx += 1
+                    self._sync_focus()
+                return True
+            if event.key in (pygame.K_UP, pygame.K_w):
+                if self._focus_idx - 3 >= 0:
+                    self._focus_idx -= 3
+                    self._sync_focus()
+                return True
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                if self._focus_idx + 3 <= max_idx:
+                    self._focus_idx += 3
+                    self._sync_focus()
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                if 0 <= self._focus_idx < len(self._stage_buttons):
+                    _lvl, target_btn = self._stage_buttons[self._focus_idx]
+                    if not target_btn.disabled and target_btn.on_click is not None:
+                        target_btn.on_click()
+                return True
+        if event.type == pygame.MOUSEMOTION:
+            for idx, (_lvl, btn) in enumerate(self._stage_buttons):
+                if not btn.disabled and btn.rect.collidepoint(mouse_pos):
+                    self._focus_idx = idx
+                    self._sync_focus()
+                    break
         if self.close_btn.handle_event(event, mouse_pos):
             return True
         for _lvl, btn in self._stage_buttons:
@@ -205,6 +253,7 @@ class LevelSelectModal:
         self.close_btn.update_hover(mouse_pos)
         for _lvl, btn in self._stage_buttons:
             btn.update_hover(mouse_pos)
+        self._sync_focus()
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible:
@@ -229,16 +278,18 @@ class LevelSelectModal:
             (self.card_rect.x + 24, self.card_rect.y + 18),
         )
 
-        gt = f"{self.game_state.get_total_earned_stars()} / {NUM_LEVELS * 3} Stars"
+        gt = f"{self.game_state.get_total_earned_stars()} / {NUM_LEVELS * 3} Medals"
         gt_surf = f_mono.render(gt, True, GOLD_ACCENT)
         badge_w = max(164, 62 + gt_surf.get_width() + 14)
         gear_badge = pygame.Rect(self.close_btn.rect.x - 12 - badge_w, self.card_rect.y + 18, badge_w, 34)
         draw_glass_panel(surface, gear_badge, (20, 25, 36, 235), (214, 173, 76, 185), radius=8)
-        raw_badge_gear = assets.get_image("sprites/golden_gear.png")
-        badge_gear = pygame.mask.from_surface(raw_badge_gear).to_surface(
-            setcolor=(255, 213, 69, 255), unsetcolor=(0, 0, 0, 0)
-        )
-        badge_gear = pygame.transform.smoothscale(badge_gear, (13, 13))
+        if self._badge_gear_surf is None:
+            raw_badge_gear = assets.get_image("sprites/golden_gear.png")
+            masked = pygame.mask.from_surface(raw_badge_gear).to_surface(
+                setcolor=(255, 213, 69, 255), unsetcolor=(0, 0, 0, 0)
+            )
+            self._badge_gear_surf = pygame.transform.smoothscale(masked, (13, 13))
+        badge_gear = self._badge_gear_surf
         for i in range(3):
             surface.blit(badge_gear, (gear_badge.x + 8 + i * 14, gear_badge.y + 10))
         surface.blit(gt_surf, gt_surf.get_rect(midleft=(gear_badge.x + 56, gear_badge.centery)))
@@ -410,7 +461,7 @@ class SettingsModal:
         )
 
         #settings modal buttons
-        set_h = 516 if self.allow_reset else 448
+        set_h = 564 if self.allow_reset else 496
         set_y = (VIEWPORT_H - set_h) // 2
         self.set_rect = pygame.Rect((VIEWPORT_W - 480) // 2, set_y, 480, set_h)
         self.set_close_btn = Button(
@@ -434,22 +485,29 @@ class SettingsModal:
             style="glass",
             font_size=14,
         )
-        self.set_controls_btn = Button(
+        self.set_reduce_flash_btn = Button(
             pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 258, 110, 34),
+            "Off",
+            self._toggle_reduce_flash,
+            style="glass",
+            font_size=14,
+        )
+        self.set_controls_btn = Button(
+            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 306, 110, 34),
             "Configure",
             self._open_controls,
             style="glass",
             font_size=14,
         )
         self.set_tactics_btn = Button(
-            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 306, 110, 34),
+            pygame.Rect(self.set_rect.right - 138, self.set_rect.y + 354, 110, 34),
             "View",
             self._open_tactics,
             style="glass",
             font_size=14,
         )
         self.reset_ai_btn = Button(
-            pygame.Rect(self.set_rect.right - 188, self.set_rect.y + 354, 160, 34),
+            pygame.Rect(self.set_rect.right - 188, self.set_rect.y + 402, 160, 34),
             "Reset AI Memory",
             self._click_reset_ai,
             style="glass",
@@ -457,7 +515,7 @@ class SettingsModal:
             font_size=13,
         )
         self.reset_btn = Button(
-            pygame.Rect(self.set_rect.x + 28, self.set_rect.y + 444, self.set_rect.w - 56, 40),
+            pygame.Rect(self.set_rect.x + 28, self.set_rect.y + 492, self.set_rect.w - 56, 40),
             "Reset Saved Progress",
             self._click_reset,
             style="glass",
@@ -508,6 +566,8 @@ class SettingsModal:
         is_fs = bool(self._get_fullscreen()) if self._get_fullscreen is not None else False
         self.set_fullscreen_btn.text = "Fullscreen" if is_fs else "Windowed"
         self.set_shake_btn.text = "On" if self.game_state.screen_shake_enabled else "Off"
+        rf_on = bool(getattr(self.game_state, "reduce_flash_enabled", False))
+        self.set_reduce_flash_btn.text = "On" if rf_on else "Off"
         self.reset_btn.text = "Click Again to Confirm Reset" if self._reset_armed else "Reset Saved Progress"
         for action, btn in self._key_buttons.items():
             if self._listening_action == action:
@@ -600,6 +660,12 @@ class SettingsModal:
     def _toggle_shake(self):
         self.audio.play_sfx("button")
         self.game_state.set_screen_shake_enabled(not self.game_state.screen_shake_enabled)
+        self.refresh()
+
+    def _toggle_reduce_flash(self):
+        self.audio.play_sfx("button")
+        cur = bool(getattr(self.game_state, "reduce_flash_enabled", False))
+        self.game_state.set_reduce_flash_enabled(not cur)
         self.refresh()
 
     def _click_reset_ai(self):
@@ -695,6 +761,7 @@ class SettingsModal:
                 self.set_close_btn,
                 self.set_fullscreen_btn,
                 self.set_shake_btn,
+                self.set_reduce_flash_btn,
                 self.set_controls_btn,
                 self.set_tactics_btn,
                 self.reset_ai_btn,
@@ -724,6 +791,7 @@ class SettingsModal:
                 self.set_close_btn,
                 self.set_fullscreen_btn,
                 self.set_shake_btn,
+                self.set_reduce_flash_btn,
                 self.set_controls_btn,
                 self.set_tactics_btn,
                 self.reset_ai_btn,
@@ -842,13 +910,16 @@ class SettingsModal:
             f_body.render("Screen Shake", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 216)
         )
         surface.blit(
-            f_body.render("Controls", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 264)
+            f_body.render("Reduce Flash", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 264)
         )
         surface.blit(
-            f_body.render("Vault Tactics", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 312)
+            f_body.render("Controls", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 312)
         )
         surface.blit(
-            f_body.render("AI Memory", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 360)
+            f_body.render("Vault Tactics", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 360)
+        )
+        surface.blit(
+            f_body.render("AI Memory", True, TEXT_LIGHT), (self.set_rect.x + 28, self.set_rect.y + 408)
         )
         self._render_audio_control(
             surface,
@@ -866,13 +937,14 @@ class SettingsModal:
         )
         self.set_fullscreen_btn.render(surface, assets.get_font("display", 13))
         self.set_shake_btn.render(surface, f_btn)
+        self.set_reduce_flash_btn.render(surface, f_btn)
         self.set_controls_btn.render(surface, f_btn)
         self.set_tactics_btn.render(surface, f_btn)
         self.reset_ai_btn.render(surface, assets.get_font("display", 13))
         if self._ai_reset_status:
             f_status = assets.get_font("body", 12)
             st_surf = f_status.render(self._ai_reset_status, True, EMERALD_ACCENT)
-            surface.blit(st_surf, (self.set_rect.x + 28, self.set_rect.y + 398))
+            surface.blit(st_surf, (self.set_rect.x + 28, self.set_rect.y + 446))
         self.reset_btn.render(surface, f_btn)
 
     def _render_audio_control(self, surface, icon_rect, bar_rect, volume, enabled):
@@ -986,9 +1058,18 @@ class PauseOverlay:
             self.bot_btn,
             self.menu_btn,
         ]
+        self._focus_idx: int = 0
+        self._sync_focus()
+
+    def _sync_focus(self) -> None:
+        self._focus_idx = clampi(self._focus_idx, 0, len(self._buttons) - 1)
+        for idx, btn in enumerate(self._buttons):
+            btn.focused = idx == self._focus_idx
 
     def open(self) -> None:
         self.visible = True
+        self._focus_idx = 0
+        self._sync_focus()
         self._refresh_labels()
         self.audio.play_sfx("button", 0.04, -2.0)
 
@@ -1023,6 +1104,33 @@ class PauseOverlay:
             return False
         if self.settings_modal.is_open:
             return self.settings_modal.handle_event(event, mouse_pos)
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_UP, pygame.K_w):
+                up_map = {0: 5, 1: 0, 2: 1, 3: 2, 4: 2, 5: 3}
+                self._focus_idx = up_map.get(self._focus_idx, 0)
+                self._sync_focus()
+                return True
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                down_map = {0: 1, 1: 2, 2: 3, 3: 5, 4: 5, 5: 0}
+                self._focus_idx = down_map.get(self._focus_idx, 0)
+                self._sync_focus()
+                return True
+            if event.key in (pygame.K_LEFT, pygame.K_a, pygame.K_RIGHT, pygame.K_d):
+                if self._focus_idx in (3, 4):
+                    self._focus_idx = 4 if self._focus_idx == 3 else 3
+                    self._sync_focus()
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                btn = self._buttons[self._focus_idx]
+                if not btn.disabled and btn.on_click is not None:
+                    btn.on_click()
+                return True
+        if event.type == pygame.MOUSEMOTION:
+            for idx, btn in enumerate(self._buttons):
+                if btn.rect.collidepoint(mouse_pos):
+                    self._focus_idx = idx
+                    self._sync_focus()
+                    break
         for btn in self._buttons:
             if btn.handle_event(event, mouse_pos):
                 return True
@@ -1037,6 +1145,7 @@ class PauseOverlay:
         self._refresh_labels()
         for btn in self._buttons:
             btn.update_hover(mouse_pos)
+        self._sync_focus()
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible:
@@ -1226,8 +1335,13 @@ class StoryIntroScreen:
         draw_glass_panel(
             surface, body_rect, (15, 20, 31, 230), (61, 76, 102, 230), radius=8, top_accent=False
         )
+        body_txt = str(beat["body"])
+        if self._beat_idx == 2:
+            dash_key = self.game_state.key_bindings["dash"]
+            dash_hint = "Shift / K / X" if dash_key == pygame.K_LSHIFT else format_key_name(dash_key)
+            body_txt = body_txt.replace("Shift / K / X", dash_hint)
         by = body_rect.y + 18
-        for line in wrap_text(str(beat["body"]), f_body, body_rect.w - 32):
+        for line in wrap_text(body_txt, f_body, body_rect.w - 32):
             surface.blit(f_body.render(line, True, (242, 240, 227)), (body_rect.x + 16, by))
             by += 26
 
@@ -1280,6 +1394,14 @@ class VictoryScreen:
             style="glass",
             font_size=15,
         )
+        self._buttons = [self.again_btn, self.levels_btn, self.menu_btn]
+        self._focus_idx: int = 0
+        self._sync_focus()
+
+    def _sync_focus(self) -> None:
+        self._focus_idx = clampi(self._focus_idx, 0, len(self._buttons) - 1)
+        for idx, btn in enumerate(self._buttons):
+            btn.focused = idx == self._focus_idx
 
     def _click_again(self) -> None:
         self.audio.play_sfx("button")
@@ -1296,21 +1418,44 @@ class VictoryScreen:
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
         if self.level_select.visible:
             return self.level_select.handle_event(event, mouse_pos)
-        for btn in (self.again_btn, self.levels_btn, self.menu_btn):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_LEFT, pygame.K_a):
+                self._focus_idx = (self._focus_idx - 1) % len(self._buttons)
+                self._sync_focus()
+                return True
+            if event.key in (pygame.K_RIGHT, pygame.K_d):
+                self._focus_idx = (self._focus_idx + 1) % len(self._buttons)
+                self._sync_focus()
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                btn = self._buttons[self._focus_idx]
+                if not btn.disabled and btn.on_click is not None:
+                    btn.on_click()
+                return True
+        if event.type == pygame.MOUSEMOTION:
+            for idx, btn in enumerate(self._buttons):
+                if btn.rect.collidepoint(mouse_pos):
+                    self._focus_idx = idx
+                    self._sync_focus()
+                    break
+        for btn in self._buttons:
             if btn.handle_event(event, mouse_pos):
                 return True
         return False
 
     def start_stats_animation(self) -> None:
         self._stats_anim_t = 0.0
+        self._focus_idx = 0
+        self._sync_focus()
 
     def update(self, mouse_pos: tuple[int, int], delta: float = 0.0) -> None:
         self._stats_anim_t += delta
         if self.level_select.visible:
             self.level_select.update(mouse_pos)
             return
-        for btn in (self.again_btn, self.levels_btn, self.menu_btn):
+        for btn in self._buttons:
             btn.update_hover(mouse_pos)
+        self._sync_focus()
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         bg = assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
@@ -1379,13 +1524,13 @@ class VictoryScreen:
             record = "NEW RECORD!"
             record_color = (108, 235, 178)
         else:
-            record_time = self.game_state.format_time(float(stage_stats.get("bestTime", -1.0)))
-            record_gears = int(stage_stats.get("bestGears", 0))
-            record_deaths = int(stage_stats.get("bestDeaths", 0))
-            record = (
-                f"Best Stage: {record_gears}/{GEARS_PER_LEVEL} Gears   |   "
-                f"{record_time}   |   {record_deaths} Deaths"
-            )
+            raw_rt = float(stage_stats.get("bestTime", -1.0))
+            record_time = self.game_state.format_time(raw_rt) if raw_rt >= 0.0 else "--:--"
+            raw_rg = int(stage_stats.get("bestGears", -1))
+            record_gears = f"{raw_rg}/{GEARS_PER_LEVEL}" if raw_rg >= 0 else f"--/{GEARS_PER_LEVEL}"
+            raw_rd = int(stage_stats.get("bestDeaths", -1))
+            record_deaths = str(raw_rd) if raw_rd >= 0 else "--"
+            record = f"Best Stage: {record_gears} Gears   |   {record_time}   |   {record_deaths} Deaths"
             record_color = TEXT_MUTED
         s_record = f_body.render(record, True, record_color)
         surface.blit(s_record, s_record.get_rect(center=(cx, self.card_rect.y + 232)))
@@ -1405,7 +1550,7 @@ class VictoryScreen:
         )
         if total_gears >= TOTAL_GEARS:
             ep_txt = (
-                "Epilogue: All 15 Golden Gears secured! Even inverted gravity couldn't stop our "
+                f"Epilogue: All {TOTAL_GEARS} Golden Gears secured! Even inverted gravity couldn't stop our "
                 "yellow-coated explorer—leaving Spike, Wall, and Hole Agents arguing over who "
                 "forgot to lock the ceiling!"
             )
@@ -1413,7 +1558,7 @@ class VictoryScreen:
             ep_txt = (
                 "Epilogue: Out through the Vault Core portal! Spike blames Wall, Wall blames Hole, "
                 "and Hole insists the floor WAS there a second ago. "
-                f"({total_gears}/15 Gears found—replay stages to collect them all!)"
+                f"({total_gears}/{TOTAL_GEARS} Gears found—replay stages to collect them all!)"
             )
         ey = ep_rect.y + 10
         for line in wrap_text(ep_txt, f_body, ep_rect.w - 36):
@@ -1459,6 +1604,14 @@ class LevelClearScreen:
             style="glass",
             font_size=16,
         )
+        self._buttons = [self.next_btn, self.replay_btn, self.menu_btn]
+        self._focus_idx: int = 0
+        self._sync_focus()
+
+    def _sync_focus(self) -> None:
+        self._focus_idx = clampi(self._focus_idx, 0, len(self._buttons) - 1)
+        for idx, btn in enumerate(self._buttons):
+            btn.focused = idx == self._focus_idx
 
     def _next_stage(self) -> None:
         self.audio.play_sfx("button")
@@ -1473,19 +1626,41 @@ class LevelClearScreen:
         self.on_main_menu()
 
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
-        for btn in (self.next_btn, self.replay_btn, self.menu_btn):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_LEFT, pygame.K_a):
+                self._focus_idx = (self._focus_idx - 1) % len(self._buttons)
+                self._sync_focus()
+                return True
+            if event.key in (pygame.K_RIGHT, pygame.K_d):
+                self._focus_idx = (self._focus_idx + 1) % len(self._buttons)
+                self._sync_focus()
+                return True
+            if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                btn = self._buttons[self._focus_idx]
+                if not btn.disabled and btn.on_click is not None:
+                    btn.on_click()
+                return True
+        if event.type == pygame.MOUSEMOTION:
+            for idx, btn in enumerate(self._buttons):
+                if btn.rect.collidepoint(mouse_pos):
+                    self._focus_idx = idx
+                    self._sync_focus()
+                    break
+        for btn in self._buttons:
             if btn.handle_event(event, mouse_pos):
                 return True
         return False
 
     def start_stats_animation(self) -> None:
         self._stats_anim_t = 0.0
+        self._focus_idx = 0
+        self._sync_focus()
 
     def update(self, mouse_pos: tuple[int, int], delta: float = 0.0) -> None:
         self._stats_anim_t += delta
-        self.next_btn.update_hover(mouse_pos)
-        self.replay_btn.update_hover(mouse_pos)
-        self.menu_btn.update_hover(mouse_pos)
+        for btn in self._buttons:
+            btn.update_hover(mouse_pos)
+        self._sync_focus()
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         bg = assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)

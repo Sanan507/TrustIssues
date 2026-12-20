@@ -43,6 +43,7 @@ class AudioManager:
         self.sfx_muted: bool = False
         self.music_volume: float = 1.0
         self.sfx_volume: float = 1.0
+        self._music_duck: float = 1.0
         self._ready: bool = False
         self._sfx: dict[str, pygame.mixer.Sound] = {}
         self._sfx_variants: dict[str, list[tuple[float, pygame.mixer.Sound]]] = {}
@@ -60,13 +61,13 @@ class AudioManager:
                 p = self.assets_dir / rel
                 if p.exists():
                     snd = pygame.mixer.Sound(str(p))
-                    snd.set_volume(0.63)
+                    snd.set_volume(1.0)
                     self._sfx[key] = snd
                     self._sfx_variants[key] = self._build_pitch_variants(snd)
             bgm = self.assets_dir / "audio/bgm_arena.ogg"
             if bgm.exists():
                 pygame.mixer.music.load(str(bgm))
-                pygame.mixer.music.set_volume(0.32 * self.music_volume)
+                self._apply_music_volume()
                 if not self.music_muted:
                     pygame.mixer.music.play(-1)
             self._ready = True
@@ -88,7 +89,7 @@ class AudioManager:
             if muted:
                 pygame.mixer.music.stop()
             elif not pygame.mixer.music.get_busy():
-                pygame.mixer.music.set_volume(0.32 * self.music_volume)
+                self._apply_music_volume()
                 pygame.mixer.music.play(-1)
         except pygame.error:
             pass
@@ -106,14 +107,27 @@ class AudioManager:
         except pygame.error:
             pass
 
-    def set_music_volume(self, volume):
-        self.music_volume = max(0.0, min(1.0, float(volume)))
+    def _effective_music_volume(self) -> float:
+        return 0.32 * (self.music_volume * self.music_volume) * self._music_duck
+
+    def _apply_music_volume(self) -> None:
         if not self._ready:
             return
         try:
-            pygame.mixer.music.set_volume(0.32 * self.music_volume)
+            pygame.mixer.music.set_volume(self._effective_music_volume())
         except pygame.error:
             pass
+
+    def set_music_duck(self, factor: float) -> None:
+        clamped = max(0.15, min(1.0, float(factor)))
+        if abs(clamped - self._music_duck) < 1e-4:
+            return
+        self._music_duck = clamped
+        self._apply_music_volume()
+
+    def set_music_volume(self, volume):
+        self.music_volume = max(0.0, min(1.0, float(volume)))
+        self._apply_music_volume()
 
     def set_sfx_volume(self, volume):
         self.sfx_volume = max(0.0, min(1.0, float(volume)))
@@ -176,7 +190,7 @@ class AudioManager:
                 else:
                     resampled = cls._resample_pcm16(raw, channels, rate)
                     var_snd = pygame.mixer.Sound(buffer=resampled)
-                    var_snd.set_volume(0.63)
+                    var_snd.set_volume(1.0)
                     built.append((rate, var_snd))
             return built
         except Exception:
@@ -215,13 +229,17 @@ class AudioManager:
         now = pygame.time.get_ticks()
         if now - self._last_play_ms.get(sfx_name, -1000) < 45:
             return
-        vol = max(0.0, min(1.0, 0.63 * self.sfx_volume * (10.0 ** (volume_offset_db / 20.0))))
+        gain = self.sfx_volume * self.sfx_volume
+        vol = max(0.0, min(1.0, 0.63 * gain * (10.0 ** (volume_offset_db / 20.0))))
         if vol <= 0.001:
             return
         self._last_play_ms[sfx_name] = now
         chosen = self._pick_variant(sfx_name, snd, _pitch_variance)
         try:
-            chosen.set_volume(vol)
-            chosen.play()
+            ch = chosen.play()
+            if ch is not None and hasattr(ch, "set_volume"):
+                ch.set_volume(vol)
+            else:
+                chosen.set_volume(vol)
         except pygame.error:
             pass

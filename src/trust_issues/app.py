@@ -523,14 +523,19 @@ class TrustIssuesApp:
         self.zoom_transition.update(dt)
 
         if self.mode == "title":
+            self.audio.set_music_duck(1.0)
             self.title_screen.update(dt, mpos)
         elif self.mode == "story":
+            self.audio.set_music_duck(0.60)
             self.story_screen.update(dt, mpos)
         elif self.mode == "victory":
+            self.audio.set_music_duck(1.0)
             self.victory_screen.update(mpos, dt)
         elif self.mode == "level_clear":
+            self.audio.set_music_duck(1.0)
             self.level_clear_screen.update(mpos, dt)
         elif self.mode == "play":
+            self.audio.set_music_duck(0.45 if self.paused else 1.0)
             self.game_state.stage_intro_active = bool(
                 self.hud is not None and getattr(self.hud, "is_intro_active", False)
             )
@@ -569,6 +574,9 @@ class TrustIssuesApp:
                 hitstop = float(getattr(self.director, "hitstop_timer", 0.0)) if not self.headless else 0.0
                 if hitstop > 0.0:
                     self.director.hitstop_timer = max(0.0, hitstop - dt)
+                    tick_fx = getattr(self.director, "tick_realtime_fx", None)
+                    if callable(tick_fx):
+                        tick_fx(dt)
                 else:
                     self._clear_input_latches()
                     self.director.step(dt, move, jump_just_pressed, jump_just_released, dash_just_pressed)

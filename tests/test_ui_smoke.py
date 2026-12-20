@@ -430,4 +430,173 @@ def test_title_screen_keyboard_mouse_navigation_and_render() -> None:
     app.render_to_canvas()
 
 
+def test_keyboard_nav_level_select_pause_clear_victory() -> None:
+    from trust_issues.ui.screens import LevelClearScreen, LevelSelectModal, PauseOverlay, VictoryScreen
+
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    gs.unlocked_level = 5
+    dummy_audio = SimpleNamespace(play_sfx=lambda *_a, **_k: None)
+
+    picked: list[int] = []
+    ls = LevelSelectModal(gs, dummy_audio, on_select_level=picked.append)  # type: ignore[arg-type]
+    ls.open()
+    assert ls._focus_idx == 4  # unlocked_level - 1
+    assert ls._stage_buttons[4][1].focused is True
+    ls.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP), (0, 0))
+    assert ls._focus_idx == 1
+    ls.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT), (0, 0))
+    assert ls._focus_idx == 0
+    ls.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT), (0, 0))
+    assert ls._focus_idx == 1
+    ls.render(canvas, assets)
+    ls.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert picked == [2]
+    assert ls.visible is False
+
+    # PauseOverlay keyboard nav + Left/Right AI<->Bot toggle
+    actions: list[str] = []
+    po = PauseOverlay(
+        gs,
+        dummy_audio,  # type: ignore[arg-type]
+        on_resume=lambda: actions.append("resume"),
+        on_restart=lambda: actions.append("restart"),
+        on_select_level=lambda _l: None,
+        on_main_menu=lambda: actions.append("menu"),
+    )
+    po.open()
+    assert po._focus_idx == 0 and po.resume_btn.focused is True
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    assert po._focus_idx == 1 and po.restart_btn.focused is True
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), (0, 0))
+    assert po._focus_idx == 3  # ai_btn
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT), (0, 0))
+    assert po._focus_idx == 4  # bot_btn
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert gs.bot_player_enabled is True
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP), (0, 0))
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP), (0, 0))
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP), (0, 0))
+    po.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert actions == ["resume"]
+    po.render(canvas, assets)
+
+    # LevelClearScreen keyboard nav
+    lc_actions: list[str] = []
+    lc = LevelClearScreen(
+        gs,
+        dummy_audio,  # type: ignore[arg-type]
+        on_next=lambda: lc_actions.append("next"),
+        on_replay=lambda: lc_actions.append("replay"),
+        on_main_menu=lambda: lc_actions.append("menu"),
+    )
+    lc.start_stats_animation()
+    assert lc._focus_idx == 0 and lc.next_btn.focused is True
+    lc.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT), (0, 0))
+    assert lc._focus_idx == 1 and lc.replay_btn.focused is True
+    lc.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE), (0, 0))
+    assert lc_actions == ["replay"]
+    lc.render(canvas, assets)
+
+    # VictoryScreen keyboard nav
+    vs_actions: list[str] = []
+    vs = VictoryScreen(
+        gs,
+        dummy_audio,  # type: ignore[arg-type]
+        on_play_again=lambda: vs_actions.append("again"),
+        on_select_level=lambda _l: None,
+        on_main_menu=lambda: vs_actions.append("menu"),
+    )
+    vs.start_stats_animation()
+    assert vs._focus_idx == 0 and vs.again_btn.focused is True
+    vs.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT), (0, 0))
+    assert vs._focus_idx == 2 and vs.menu_btn.focused is True
+    vs.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), (0, 0))
+    assert vs_actions == ["menu"]
+    vs.render(canvas, assets)
+
+
+def test_dynamic_labels_victory_sentinels_and_reduce_flash_setting() -> None:
+    from trust_issues.ui.screens import StoryIntroScreen, VictoryScreen
+
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    storage = LocalStorage(persist=False)
+    gs = GameState(storage=storage)
+    dummy_audio = SimpleNamespace(play_sfx=lambda *_a, **_k: None)
+
+    # Dynamic bot_toggle key in AIDebugOverlay
+    gs.set_ai_debug_enabled(True)
+    gs.key_bindings["bot_toggle"] = pygame.K_v
+    overlay = AIDebugOverlay(gs, on_bot_toggle=lambda: None, on_replan=lambda: None)
+    overlay.update((-1, -1))
+    assert overlay.bot_btn.text == "Bot: OFF (V)"
+    gs.set_bot_player_enabled(True)
+    overlay.update((-1, -1))
+    assert overlay.bot_btn.text == "Bot: ON (V)"
+
+    # Close rect enlarged to 28x28 and Analytics panel taller to avoid axis overlap
+    fake_dir = SimpleNamespace(get_debug_telemetry=lambda: {"path_verified": True})
+    overlay.active_tab = "charts"
+    overlay.render_card(canvas, fake_dir, assets)  # type: ignore[arg-type]
+    assert overlay._close_rect.w == 28 and overlay._close_rect.h == 28
+    assert overlay.panel_rect.h == 342
+
+    # StoryIntroScreen page 3 renders rebound dash key cleanly
+    gs.key_bindings["dash"] = pygame.K_e
+    story = StoryIntroScreen(gs, dummy_audio, on_finish=lambda: None)  # type: ignore[arg-type]
+    story.show_beat(2)
+    story.render(canvas, assets)
+
+    # VictoryScreen captures rendered strings: no "15" gears and no "-1" sentinel
+    captured_texts: list[str] = []
+    orig_get_font = assets.get_font
+
+    class _FontSpy:
+        def __init__(self, real: pygame.font.Font) -> None:
+            self._real = real
+
+        def render(self, text: str, antialias: bool, color: object) -> pygame.Surface:
+            captured_texts.append(text)
+            return self._real.render(text, antialias, color)  # type: ignore[arg-type]
+
+        def size(self, text: str) -> tuple[int, int]:
+            return self._real.size(text)
+
+    assets.get_font = lambda kind, sz: _FontSpy(orig_get_font(kind, sz))  # type: ignore[method-assign]
+    vs = VictoryScreen(
+        gs,
+        dummy_audio,  # type: ignore[arg-type]
+        on_play_again=lambda: None,
+        on_select_level=lambda _l: None,
+        on_main_menu=lambda: None,
+    )
+    vs.render(canvas, assets)
+    joined = " ".join(captured_texts)
+    assert "18" in joined
+    assert "/15" not in joined
+    assert "Best Stage: -1" not in joined
+    assert "-1 Deaths" not in joined
+    assert "--/3" in joined
+    assets.get_font = orig_get_font  # type: ignore[method-assign]
+
+    # Reduce Flash toggle updates GameState & persists in storage
+    modal = SettingsModal(gs, dummy_audio, allow_reset=True)
+    modal.open()
+    assert gs.reduce_flash_enabled is False
+    assert modal.set_reduce_flash_btn.text == "Off"
+    pos = modal.set_reduce_flash_btn.rect.center
+    modal.handle_event(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos), pos)
+    modal.handle_event(pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=pos), pos)
+    assert gs.reduce_flash_enabled is True
+    assert modal.set_reduce_flash_btn.text == "On"
+    gs_reloaded = GameState(storage=storage)
+    assert gs_reloaded.reduce_flash_enabled is True
+
+
+
 

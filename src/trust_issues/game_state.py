@@ -118,6 +118,7 @@ class GameState:
         self.game_sound_volume: float = 1.0
         self.music_volume: float = 1.0
         self.screen_shake_enabled: bool = True
+        self.reduce_flash_enabled: bool = False
         self.key_bindings: dict[str, int] = dict(DEFAULT_KEY_BINDINGS)
         self.ai_debug_enabled: bool = False
         self.bot_player_enabled: bool = False
@@ -156,6 +157,7 @@ class GameState:
             self.game_sound_volume = max(0.0, min(1.0, _finite_float(sd.get("gameSoundVolume"), 1.0)))
             self.music_volume = max(0.0, min(1.0, _finite_float(sd.get("musicVolume"), 1.0)))
             self.screen_shake_enabled = bool(sd.get("screenShakeEnabled", True))
+            self.reduce_flash_enabled = bool(sd.get("reduceFlashEnabled", False))
             self.has_seen_intro = bool(sd.get("hasSeenIntro", False))
             kb = sd.get("keyBindings")
             if isinstance(kb, dict):
@@ -281,6 +283,7 @@ class GameState:
                 "gameSoundVolume": self.game_sound_volume,
                 "musicVolume": self.music_volume,
                 "screenShakeEnabled": self.screen_shake_enabled,
+                "reduceFlashEnabled": self.reduce_flash_enabled,
                 "hasSeenIntro": self.has_seen_intro,
                 "keyBindings": dict(self.key_bindings),
             },
@@ -339,6 +342,10 @@ class GameState:
 
     def set_screen_shake_enabled(self, enabled: bool) -> None:
         self.screen_shake_enabled = enabled
+        self.save_settings()
+
+    def set_reduce_flash_enabled(self, enabled: bool) -> None:
+        self.reduce_flash_enabled = bool(enabled)
         self.save_settings()
 
     def find_key_conflict(self, action, key_code):

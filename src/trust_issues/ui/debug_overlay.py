@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import pygame
 
 from ..config import VIEWPORT_H, VIEWPORT_W
+from ..game_state import format_key_name
 from ..math_utils import clamp
 from .widgets import Button, draw_glass_panel
 
@@ -74,6 +75,10 @@ class AIDebugOverlay:
         self._tab_charts_rect = pygame.Rect(0, 0, 1, 1)
         self._close_rect = pygame.Rect(0, 0, 1, 1)
         self._subtab_rects: dict[str, pygame.Rect] = {}
+        self._card_cache: pygame.Surface | None = None
+        self._card_cache_key: tuple[Any, ...] | None = None
+        self._world_tag_cache: dict[tuple[str, tuple[int, int, int]], pygame.Surface] = {}
+        self._world_overlay: pygame.Surface | None = None
 
         self.panel_rect = pygame.Rect(VIEWPORT_W - _PANEL_W - 14, 56, _PANEL_W, 356)
         self.bot_btn = Button(
@@ -109,7 +114,7 @@ class AIDebugOverlay:
 
         px = self.panel_rect.x + _PANEL_PAD
         pr = self.panel_rect.right - _PANEL_PAD
-        self._close_rect = pygame.Rect(pr - 20, self.panel_rect.y + 8, 20, 20)
+        self._close_rect = pygame.Rect(pr - 24, self.panel_rect.y + 4, 28, 28)
         tab_y = self.panel_rect.y + 34
         half_w = (_PANEL_INNER_W - 6) // 2
         self._tab_live_rect = pygame.Rect(px, tab_y, half_w, 24)
@@ -148,33 +153,46 @@ class AIDebugOverlay:
         if not self.game_state.ai_debug_enabled:
             return
         self._mouse_pos = mouse_pos
-        self.bot_btn.text = "Bot: ON (B)" if self.game_state.bot_player_enabled else "Bot: OFF (B)"
+        bot_key = format_key_name(self.game_state.key_bindings.get("bot_toggle", pygame.K_b))
+        self.bot_btn.text = f"Bot: {'ON' if self.game_state.bot_player_enabled else 'OFF'} ({bot_key})"
         self.bot_btn.update_hover(mouse_pos)
         self.replan_btn.update_hover(mouse_pos)
 
-    @staticmethod
     def _draw_world_tag(
+        self,
         surface: pygame.Surface,
         text: str,
         pos: tuple[int, int],
         color: tuple[int, int, int],
         font: pygame.font.Font,
     ) -> None:
-        ts = font.render(text, True, color)
-        w, h = ts.get_width() + 10, ts.get_height() + 4
+        key = (text, color)
+        tag_surf = self._world_tag_cache.get(key)
+        if tag_surf is None:
+            ts = font.render(text, True, color)
+            w, h = ts.get_width() + 10, ts.get_height() + 4
+            tag_surf = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.draw.rect(tag_surf, (16, 20, 30, 218), pygame.Rect(0, 0, w, h), border_radius=4)
+            pygame.draw.rect(tag_surf, (*color, 185), pygame.Rect(0, 0, w, h), width=1, border_radius=4)
+            tag_surf.blit(ts, (5, 2))
+            if len(self._world_tag_cache) >= 48:
+                self._world_tag_cache.clear()
+            self._world_tag_cache[key] = tag_surf
+        w, h = tag_surf.get_size()
         x = int(clamp(pos[0] - w // 2, 6, VIEWPORT_W - w - 6))
         y = int(clamp(pos[1] - h // 2, 54, VIEWPORT_H - h - 6))
-        bg = pygame.Surface((w, h), pygame.SRCALPHA)
-        pygame.draw.rect(bg, (16, 20, 30, 218), pygame.Rect(0, 0, w, h), border_radius=4)
-        pygame.draw.rect(bg, (*color, 185), pygame.Rect(0, 0, w, h), width=1, border_radius=4)
-        surface.blit(bg, (x, y))
-        surface.blit(ts, (x + 5, y + 2))
+        surface.blit(tag_surf, (x, y))
 
     def render_world_vectors(self, surface: pygame.Surface, director: TrapDirector) -> None:
         if not self.game_state.ai_debug_enabled:
             return
 
-        overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+        sz = surface.get_size()
+        if self._world_overlay is None or self._world_overlay.get_size() != sz:
+            self._world_overlay = pygame.Surface(sz, pygame.SRCALPHA)
+        else:
+            self._world_overlay.fill((0, 0, 0, 0))
+        overlay = self._world_overlay
         tag_font: pygame.font.Font | None = None
         if pygame.font.get_init():
             try:
@@ -714,6 +732,114 @@ class AIDebugOverlay:
             info_txt = f"Selected: {stair_cfg}" if sum(visits) > 0 else "No active stairs on this stage yet"
             surface.blit(f_small.render(info_txt, True, _LAVENDER if sum(visits) > 0 else _TEXT_DIM), (px, y))
 
+    def _sync_chart_hit_rects(self, px: int, body_y: int) -> None:
+        gap = 4
+        sw = (_PANEL_INNER_W - gap * 3) // 4
+        sx = px
+        self._subtab_rects.clear()
+        for key, _lbl in _SUBTABS:
+            self._subtab_rects[key] = pygame.Rect(sx, body_y, sw, 22)
+            sx += sw + gap
+        cy = body_y + 48
+        self._spark_rect = pygame.Rect(0, 0, 1, 1)
+        self._stair_bar_rects.clear()
+        if self.detail_subtab == "walls":
+            self._spark_rect = pygame.Rect(px + 28, cy, _PANEL_INNER_W - 28, 96)
+        elif self.detail_subtab == "stairs":
+            slot_w = (_PANEL_INNER_W - 12) // 5
+            for i in range(5):
+                self._stair_bar_rects.append(pygame.Rect(px + 6 + i * slot_w, cy, slot_w, 112))
+
+    def _build_card_cache_key(
+        self,
+        director: TrapDirector,
+        info: dict[str, Any],
+        panel_h: int,
+        bot_on: bool,
+    ) -> tuple[Any, ...]:
+        spike_arms = self._normalize_spike_arms(info)
+        arms_sig = tuple(
+            (
+                str(a["name"]),
+                round(float(a["alpha"]), 1),
+                round(float(a["beta"]), 1),
+                int(a["pulls"]),
+                int(a["hits"]),
+                bool(a["active"]),
+            )
+            for a in spike_arms
+        )
+        hist = self._normalize_fitness_history(info)
+        hist_sig = tuple(round(v, 2) for v in hist)
+        genome = info.get("wall_genome") if isinstance(info.get("wall_genome"), dict) else {}
+        kalman = info.get("kalman") if isinstance(info.get("kalman"), dict) else {}
+        fuzzy = info.get("fuzzy") if isinstance(info.get("fuzzy"), dict) else {}
+        visits = tuple(self._parse_visits(info))
+        has_stairs = any(getattr(s, "visible", False) for s in getattr(director, "stairs", ()))
+
+        close_hov = self._close_rect.collidepoint(self._mouse_pos)
+        tab_live_hov = self._tab_live_rect.collidepoint(self._mouse_pos)
+        tab_charts_hov = self._tab_charts_rect.collidepoint(self._mouse_pos)
+        subtab_hov = ""
+        spark_hi = -1
+        stair_hi = -1
+        if self.active_tab == "charts":
+            for key, r in self._subtab_rects.items():
+                if r.collidepoint(self._mouse_pos):
+                    subtab_hov = key
+                    break
+            if self.detail_subtab == "walls" and self._spark_rect.collidepoint(self._mouse_pos) and hist:
+                span = max(1, self._spark_rect.w - 16)
+                mx_rel = clamp((self._mouse_pos[0] - (self._spark_rect.x + 8)) / span, 0.0, 1.0)
+                spark_hi = int(round(mx_rel * (len(hist) - 1))) if len(hist) > 1 else 0
+            elif self.detail_subtab == "stairs":
+                for i, hr in enumerate(self._stair_bar_rects):
+                    if hr.collidepoint(self._mouse_pos):
+                        stair_hi = i
+                        break
+
+        return (
+            self.active_tab,
+            self.detail_subtab,
+            panel_h,
+            bot_on,
+            self.bot_btn.text,
+            self.bot_btn.hovered,
+            self.bot_btn.pressed,
+            self.replan_btn.hovered,
+            self.replan_btn.pressed,
+            close_hov,
+            tab_live_hov,
+            tab_charts_hov,
+            subtab_hov,
+            spark_hi,
+            stair_hi,
+            str(info.get("strategy", "Ambush Sync")).strip() or "Ambush Sync",
+            bool(info.get("path_verified", True)),
+            max(0, int(info.get("approved", 0))),
+            max(0, int(info.get("vetoed", 0))),
+            str(info.get("bot_status", "Pathing")) if bot_on else "",
+            arms_sig,
+            int(info.get("wall_gen", 1)),
+            round(float(info.get("wall_fit", 0.5)), 2),
+            hist_sig,
+            round(float(genome.get("range_mult", 1.0)), 2),
+            round(float(genome.get("telegraph_scale", 1.0)), 2),
+            round(float(genome.get("lead_time", 0.16)), 2),
+            int(round(float(kalman.get("vx", 0.0)) / 5.0)),
+            int(round(float(kalman.get("vy", 0.0)) / 5.0)),
+            bool(kalman.get("has_landing", False)),
+            round(float(kalman.get("ttl", 0.0)), 1),
+            str(fuzzy.get("mode", info.get("platform_mode", "PATROL"))).upper(),
+            int(round(float(fuzzy.get("mu_land", 0.0)) * 100.0)),
+            int(round(float(fuzzy.get("mu_air", 0.0)) * 100.0)),
+            int(round(float(fuzzy.get("mu_near", 0.0)) * 100.0)),
+            int(round(float(fuzzy.get("disrupt", 0.0)) * 100.0)),
+            str(info.get("stair_config", "Full Steps")),
+            visits,
+            has_stairs,
+        )
+
     def render_card(self, surface: pygame.Surface, director: TrapDirector, assets: AssetManager) -> None:
         if not self.game_state.ai_debug_enabled:
             return
@@ -726,10 +852,23 @@ class AIDebugOverlay:
         if self.active_tab == "live":
             panel_h = 408 if bot_on else 390
         else:
-            panel_h = 314
+            panel_h = 342
         self._sync_chrome_rects(panel_h, panel_x=panel_x)
 
-        draw_glass_panel(surface, self.panel_rect, _PANEL_BG, _PANEL_BORDER, radius=9, top_accent=True)
+        px_scr = self.panel_rect.x + _PANEL_PAD
+        body_y_scr = self._tab_live_rect.bottom + 10
+        if self.active_tab == "charts":
+            self._sync_chart_hit_rects(px_scr, body_y_scr)
+
+        cache_key = self._build_card_cache_key(director, info, self.panel_rect.height, bot_on)
+        if self._card_cache is not None and self._card_cache_key == cache_key:
+            surface.blit(self._card_cache, (self.panel_rect.x - 10, self.panel_rect.y - 7))
+            return
+
+        # Render full panel card once onto cached offscreen surface (10px left/right, 7px top shadow pad)
+        card = pygame.Surface((self.panel_rect.width + 20, self.panel_rect.height + 20), pygame.SRCALPHA)
+        local_panel = pygame.Rect(10, 7, self.panel_rect.width, self.panel_rect.height)
+        draw_glass_panel(card, local_panel, _PANEL_BG, _PANEL_BORDER, radius=9, top_accent=True)
 
         f_hdr = assets.get_font("display", 14)
         f_sec = assets.get_font("display", 12)
@@ -738,55 +877,80 @@ class AIDebugOverlay:
         f_tiny = assets.get_font("mono", 10)
         f_btn = assets.get_font("display", 12)
 
-        px = self.panel_rect.x + _PANEL_PAD
-        pr = self.panel_rect.right - _PANEL_PAD
-        y = self.panel_rect.y
+        off_x = 10 - self.panel_rect.x
+        off_y = 7 - self.panel_rect.y
+        px = local_panel.x + _PANEL_PAD
+        pr = local_panel.right - _PANEL_PAD
+        y = local_panel.y
 
         # Header: title | status dot | close (x) button
-        surface.blit(f_hdr.render("AI TELEMETRY", True, _GOLD), (px, y + 9))
+        card.blit(f_hdr.render("AI TELEMETRY", True, _GOLD), (px, y + 9))
         close_hov = self._close_rect.collidepoint(self._mouse_pos)
+        local_close = self._close_rect.move(off_x, off_y)
         if close_hov:
-            pygame.draw.rect(surface, (46, 54, 72), self._close_rect, border_radius=4)
+            pygame.draw.rect(card, (46, 54, 72), local_close, border_radius=4)
         cc = _TEXT_HI if close_hov else _TEXT_DIM
-        cx_c, cy_c = self._close_rect.center
-        pygame.draw.line(surface, cc, (cx_c - 4, cy_c - 4), (cx_c + 4, cy_c + 4), 2)
-        pygame.draw.line(surface, cc, (cx_c + 4, cy_c - 4), (cx_c - 4, cy_c + 4), 2)
+        cx_c, cy_c = local_close.center
+        pygame.draw.line(card, cc, (cx_c - 4, cy_c - 4), (cx_c + 4, cy_c + 4), 2)
+        pygame.draw.line(card, cc, (cx_c + 4, cy_c - 4), (cx_c - 4, cy_c + 4), 2)
 
         verified = bool(info.get("path_verified", True))
         status_txt = "Solvable" if verified else "Checking"
         status_col = _SAGE if verified else _GOLD
         st_s = f_small.render(status_txt, True, status_col)
-        st_r = st_s.get_rect(midright=(self._close_rect.left - 8, self._close_rect.centery))
-        surface.blit(st_s, st_r)
-        pygame.draw.circle(surface, status_col, (st_r.left - 7, st_r.centery), 3)
+        st_r = st_s.get_rect(midright=(local_close.left - 8, local_close.centery))
+        card.blit(st_s, st_r)
+        pygame.draw.circle(card, status_col, (st_r.left - 7, st_r.centery), 3)
 
         # Tabs (Overview / Analytics)
+        local_tab_live = self._tab_live_rect.move(off_x, off_y)
+        local_tab_charts = self._tab_charts_rect.move(off_x, off_y)
         self._draw_tab(
-            surface,
-            self._tab_live_rect,
+            card,
+            local_tab_live,
             "Overview",
             self.active_tab == "live",
             self._tab_live_rect.collidepoint(self._mouse_pos),
             f_btn,
         )
         self._draw_tab(
-            surface,
-            self._tab_charts_rect,
+            card,
+            local_tab_charts,
             "Analytics",
             self.active_tab == "charts",
             self._tab_charts_rect.collidepoint(self._mouse_pos),
             f_btn,
         )
 
-        body_y = self._tab_live_rect.bottom + 10
+        body_y = local_tab_live.bottom + 10
         if self.active_tab == "live":
-            self._render_live_tab(surface, director, info, px, pr, body_y, f_sec, f_body, f_small)
+            self._render_live_tab(card, director, info, px, pr, body_y, f_sec, f_body, f_small)
         else:
-            self._render_charts_tab(surface, info, px, pr, body_y, f_sec, f_small, f_tiny)
+            # Save screen mouse pos & temporarily map into card-local coords for hover checks inside charts
+            orig_mouse = self._mouse_pos
+            self._mouse_pos = (orig_mouse[0] + off_x, orig_mouse[1] + off_y)
+            try:
+                self._render_charts_tab(card, info, px, pr, body_y, f_sec, f_small, f_tiny)
+            finally:
+                self._mouse_pos = orig_mouse
+            # Restore screen-space chart hit rects after local render
+            self._sync_chart_hit_rects(px_scr, body_y_scr)
 
         # Footer divider + tactile vault buttons
-        fy = self.bot_btn.rect.top - 7
-        pygame.draw.line(surface, _DIVIDER, (px, fy), (pr, fy), 1)
-        self.bot_btn.accent = (104, 200, 148, 225) if bot_on else (112, 128, 152, 210)
-        self.bot_btn.render(surface, f_btn)
-        self.replan_btn.render(surface, f_btn)
+        orig_bot_rect = self.bot_btn.rect
+        orig_rep_rect = self.replan_btn.rect
+        self.bot_btn.rect = orig_bot_rect.move(off_x, off_y)
+        self.replan_btn.rect = orig_rep_rect.move(off_x, off_y)
+        try:
+            fy = self.bot_btn.rect.top - 7
+            pygame.draw.line(card, _DIVIDER, (px, fy), (pr, fy), 1)
+            self.bot_btn.accent = (104, 200, 148, 225) if bot_on else (112, 128, 152, 210)
+            self.bot_btn.render(card, f_btn)
+            self.replan_btn.render(card, f_btn)
+        finally:
+            self.bot_btn.rect = orig_bot_rect
+            self.replan_btn.rect = orig_rep_rect
+
+        self._card_cache = card
+        self._card_cache_key = cache_key
+        surface.blit(card, (self.panel_rect.x - 10, self.panel_rect.y - 7))

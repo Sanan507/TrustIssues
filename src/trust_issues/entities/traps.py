@@ -204,6 +204,21 @@ class TrapFloor:
                 surface.blit(tile, (ix, iy))
                 if r == 0 and accent_rgb is not None and self.state in ("SOLID", "TELEGRAPH"):
                     pygame.draw.line(surface, accent_rgb, (ix + 1, iy + 1), (ix + 38, iy + 1), 2)
+                if self.state == "TELEGRAPH":
+                    # Non-color shape cue: fracture crack polyline + downward warning chevron
+                    crack = [
+                        (ix + 6, iy + 8),
+                        (ix + 16, iy + 18),
+                        (ix + 13, iy + 25),
+                        (ix + 25, iy + 32),
+                        (ix + 34, iy + 22),
+                    ]
+                    pygame.draw.lines(surface, (28, 16, 14), False, crack, 3)
+                    pygame.draw.lines(surface, (255, 224, 152), False, crack, 1)
+                    if r == 0:
+                        chev = [(ix + 14, iy + 7), (ix + 20, iy + 14), (ix + 26, iy + 7)]
+                        pygame.draw.lines(surface, (28, 16, 14), False, chev, 4)
+                        pygame.draw.lines(surface, (255, 236, 178), False, chev, 2)
 
 
 class TrapSpike:

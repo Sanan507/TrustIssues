@@ -349,3 +349,67 @@ def test_app_toggle_fullscreen_and_f11_hotkey() -> None:
     assert app.is_fullscreen is False
     app.handle_event(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=pygame.KMOD_ALT))
     assert app.is_fullscreen is True
+
+
+def test_audio_squared_curve_and_music_ducking() -> None:
+    audio = AudioManager(headless=True)
+    audio._ready = True
+    fake = _FakeSound("gear")
+    audio._sfx["gear"] = fake  # type: ignore[assignment]
+
+    audio.set_sfx_volume(0.5)
+    audio.play_sfx("gear", 0.0, 0.0)
+    assert fake.play_count == 1
+    assert abs(fake.volumes[-1] - (0.63 * 0.25)) < 1e-4
+
+    audio.set_music_volume(0.5)
+    assert abs(audio._effective_music_volume() - (0.32 * 0.25 * 1.0)) < 1e-4
+    audio.set_music_duck(0.45)
+    assert abs(audio._effective_music_volume() - (0.32 * 0.25 * 0.45)) < 1e-4
+    audio.set_music_duck(0.01)  # clamped to 0.15
+    assert abs(audio._effective_music_volume() - (0.32 * 0.25 * 0.15)) < 1e-4
+
+
+def test_director_trauma_shake_decays_during_hitstop_and_reduce_flash() -> None:
+    from trust_issues.entities.traps import TrapFloor
+
+    app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
+    app.load_level(5, use_shatter=False)
+    d = app.director
+    assert d is not None
+
+    # Trauma^2 shake produces smooth non-zero offset and decays cleanly to (0, 0)
+    d.add_shake_trauma(0.8)
+    d.tick_realtime_fx(1.0 / 60.0)
+    assert d.camera_offset.x != 0.0 or d.camera_offset.y != 0.0
+    for _ in range(90):
+        d.tick_realtime_fx(1.0 / 60.0)
+    assert d._shake_trauma == 0.0
+    assert d.camera_offset.x == 0.0 and d.camera_offset.y == 0.0
+
+    # Reduce Flash caps gravity flash alpha and halves gravity shake trauma
+    app.game_state.set_reduce_flash_enabled(True)
+    d._trigger_gravity_flip("Spike")
+    assert d._grav_flash_alpha <= 0.12
+
+    # Hitstop still ticks trauma shake in real time when headless=False path is simulated
+    app.headless = False
+    d.hitstop_timer = 0.05
+    d._shake_trauma = 0.6
+    before_trauma = d._shake_trauma
+    app.step(1.0 / 60.0)
+    assert d._shake_trauma < before_trauma
+    app.headless = True
+
+    # Non-color telegraph cue changes TrapFloor rendered pixels
+    surf_solid = pygame.Surface((80, 80), pygame.SRCALPHA)
+    surf_tele = pygame.Surface((80, 80), pygame.SRCALPHA)
+    fl = TrapFloor()
+    fl.position = Vec2(40.0, 40.0)
+    fl.width_tiles = 1
+    fl.depth_tiles = 1
+    fl.render(surf_solid, app.assets)
+    fl.state = "TELEGRAPH"
+    fl.render(surf_tele, app.assets)
+    assert pygame.image.tobytes(surf_solid, "RGBA") != pygame.image.tobytes(surf_tele, "RGBA")
+

@@ -263,6 +263,7 @@ class Button:
     visible: bool = True
     hovered: bool = False
     pressed: bool = False
+    focused: bool = False
 
     def handle_event(self, event: pygame.event.Event, mouse_pos: tuple[int, int]) -> bool:
         if not self.visible or self.disabled:
@@ -405,6 +406,16 @@ class Button:
             pygame.draw.line(face, sheen, (radius, 1), (w - radius - 1, 1), 1)
         pygame.draw.rect(face, border, pygame.Rect(0, 0, w, face_h), width=1, border_radius=radius)
         surface.blit(face, (self.rect.x, self.rect.y + press_off))
+
+        # Crisp keyboard focus ring
+        if self.focused and not self.disabled:
+            pygame.draw.rect(
+                surface,
+                (250, 218, 112),
+                self.rect.inflate(6, 6),
+                width=2,
+                border_radius=radius + 3,
+            )
 
         # Centered label with subtle engraved bevel
         center_pos = (self.rect.centerx, self.rect.y + press_off + face_h // 2)
