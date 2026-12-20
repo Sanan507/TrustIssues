@@ -496,6 +496,9 @@ class GameState:
         st = self.level_stats.get(str(lvl), {})
         return gear_id in st.get("gears", [])
 
+    def get_current_attempt_gear_count(self) -> int:
+        return min(GEARS_PER_LEVEL, len(self.level_gears_temp))
+
     def get_level_collected_gear_count(self, lvl: int) -> int:
         st = self.level_stats.get(str(lvl), {})
         seen = {str(g) for g in st.get("gears", [])}

@@ -1487,7 +1487,7 @@ class PauseOverlay:
         surface.blit(f_stage.render(s1, True, (214, 222, 236)), (rx + 20, 152))
 
         # 3-chip live run summary strip
-        gears_cnt = self.game_state.get_level_collected_gear_count(self.game_state.current_level)
+        gears_cnt = self.game_state.get_current_attempt_gear_count()
         time_str = self.game_state.format_time(self.game_state.level_elapsed_time)
         deaths_str = str(self.game_state.deaths)
         chips = [

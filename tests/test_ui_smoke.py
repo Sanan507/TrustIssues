@@ -702,6 +702,53 @@ def test_story_pip_nav_and_phase3_screens_render() -> None:
     vs.render(canvas, assets)
 
 
+def test_hud_gear_count_tracks_current_attempt_not_lifetime_banked() -> None:
+    pygame.init()
+    canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
+    assets = AssetManager(headless=True)
+    gs = GameState(storage=LocalStorage(persist=False))
+    gs.level_stats["4"]["gears"] = ["g4_1", "g4_2", "g4_3"]
+    gs.begin_level(4)
+    assert gs.get_current_attempt_gear_count() == 0
+
+    hud = GameHUD(gs, on_pause=lambda: None)
+    captured: list[str] = []
+    orig_get_font = assets.get_font
+
+    class _FontSpy:
+        def __init__(self, real: pygame.font.Font) -> None:
+            self._real = real
+
+        def render(self, text: str, antialias: bool, color: object) -> pygame.Surface:
+            captured.append(text)
+            return self._real.render(text, antialias, color)  # type: ignore[arg-type]
+
+        def size(self, text: str) -> tuple[int, int]:
+            return self._real.size(text)
+
+    assets.get_font = lambda kind, sz: _FontSpy(orig_get_font(kind, sz))  # type: ignore[method-assign]
+    try:
+        hud.render(canvas, assets)
+        assert "0/3" in captured
+        assert "3/3" not in captured
+
+        captured.clear()
+        gs.collect_temp_gear("g4_1")
+        hud.render(canvas, assets)
+        assert "1/3" in captured
+
+        captured.clear()
+        gs.clear_temp_gears()
+        hud.render(canvas, assets)
+        assert "0/3" in captured
+    finally:
+        assets.get_font = orig_get_font  # type: ignore[method-assign]
+        hud.cleanup()
+
+    assert gs.get_total_banked_gears() == 3
+
+
+
 
 
 

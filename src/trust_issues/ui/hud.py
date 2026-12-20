@@ -249,7 +249,7 @@ class GameHUD:
         x += tiw + 8
 
         # Gears badge
-        g_cnt = self.game_state.get_level_collected_gear_count(self.game_state.current_level)
+        g_cnt = self.game_state.get_current_attempt_gear_count()
         g_txt = f"{g_cnt}/{GEARS_PER_LEVEL}"
         gw = 34 + f_mono.size(g_txt)[0]
         draw_glass_panel(surface, pygame.Rect(x, y, gw, h), badge_bg, badge_border, radius=8)
