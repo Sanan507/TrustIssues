@@ -98,6 +98,8 @@ class GameHUD:
         if not self.game_state.stage_intro_pending:
             return
         self.game_state.stage_intro_pending = False
+        if self.game_state.bot_player_enabled:
+            return
         self._intro_info = self.game_state.get_level_info(self.game_state.current_level)
         self._intro_active = True
         self._intro_timer = 5.5
@@ -121,6 +123,8 @@ class GameHUD:
                 self._controls_strip_fading = False
                 self._controls_strip_grace = 0.0
 
+        if self.game_state.bot_player_enabled:
+            self.dismiss_stage_intro()
         self.pause_btn.update_hover(mouse_pos)
         self.ai_toggle_btn.update_hover(mouse_pos)
 
