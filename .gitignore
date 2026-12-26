@@ -1,17 +1,97 @@
+# Python bytecode & caches
 __pycache__/
 *.py[cod]
 *$py.class
+*.so
+
+# Virtual environments
 .venv/
 venv/
+env/
+ENV/
+.Python
+
+# Packaging & distribution
+build/
+dist/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+/lib/
+/lib64/
+/parts/
+sdist/
+/var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+*.whl
+*.manifest
+*.spec
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Testing, linting & type checking
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.pytype/
+.hypothesis/
+.tox/
+.nox/
+.cache/
 .coverage
+.coverage.*
+coverage.xml
+*.cover
 htmlcov/
-*.egg-info/
-dist/
-build/
+nosetests.xml
+
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Logs, profiling & temporary files
+*.log
+*.prof
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+~$*
+.ipynb_checkpoints/
+
+# IDEs & editors
 .vscode/
 .idea/
-save_data.json
+*.sublime-workspace
+*.sublime-project
+*.code-workspace
+
+# OS-generated files
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
 Thumbs.db
+ehthumbs.db
+Desktop.ini
+desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Local game save data
+save_data.json
+
+# Presentations & slide drafts
+presentation/
+*.pptx
+*.ppt

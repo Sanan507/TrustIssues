@@ -11,6 +11,7 @@ import pygame
 
 from .ai import AdaptiveAIBrain, BotPlayer, LevelSolvabilityChecker, PlayerPredictor
 from .ai.adaptive_ai_brain import RECENT_PLAN_HISTORY_CAP
+from .ai.trap_team import Observation, TrapTeam
 from .config import COLS, ROWS, TILE_SIZE, VIEWPORT_H, VIEWPORT_W
 from .entities import (
     AgentType,
@@ -280,7 +281,8 @@ class TrapDirector:
         self._spike_pressured_ids: set[int] = set()
         self._wall_pressured_ids: set[int] = set()
 
-        self._coord_cooldown: float = 0.0
+        self.team: TrapTeam
+        self._death_source: Any = None
         self._laugh_cooldown: float = 0.0
         self._gravity_cooldown: float = 0.0
         self._rewind_lock: float = 0.0
@@ -470,15 +472,18 @@ class TrapDirector:
             on_dash.append(self._on_player_dash_fx)
 
     def _on_player_jump_fx(self, pos: Vec2, g_dir: int) -> None:
+        self.team.observe("jumps", pos)
         if self.particles is not None:
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=6)
 
     def _on_player_land_fx(self, pos: Vec2, g_dir: int, impact_speed: float) -> None:
+        self.team.observe("landings", pos)
         if self.particles is not None:
             count = 8 if abs(impact_speed) > 360.0 else 5
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=count)
 
     def _on_player_dash_fx(self, pos: Vec2, direction: int) -> None:
+        self.team.observe("dashes", pos)
         if self.particles is not None:
             self.particles.emit_dash(pos, direction, count=8)
 
@@ -896,6 +901,11 @@ class TrapDirector:
         level_mem["total_attempts"] = int(level_mem.get("total_attempts", 0)) + 1
         self._active_spike_arm = AdaptiveAIBrain.select_spike_arm(level_mem, self.rng)
         self._active_wall_genome = AdaptiveAIBrain.get_active_wall_genome(level_mem)
+        if from_respawn and hasattr(self, "team"):
+            self.team.begin_attempt(level_mem["team"])
+        else:
+            self.team = TrapTeam(level_mem["team"])
+        self._death_source = None
         self._attempt_spike_pressures = 0
         self._attempt_wall_pressures = 0
         self._spike_pressured_ids.clear()
@@ -2562,7 +2572,6 @@ class TrapDirector:
 
         self.tick_realtime_fx(delta)
 
-        self._coord_cooldown = max(0.0, self._coord_cooldown - delta)
         self._laugh_cooldown = max(0.0, self._laugh_cooldown - delta)
         self._gravity_cooldown = max(0.0, self._gravity_cooldown - delta)
         self._bot_repath_cd = max(0.0, self._bot_repath_cd - delta)
@@ -2604,11 +2613,16 @@ class TrapDirector:
                 if pl.visible and self._rewind_lock > 0.0:
                     pl.apply_fuzzy_decision({"mode": "PATROL"}, delta)
 
+        solids = self._collect_solid_rects()
         # Bot controls
         if self.game_state.bot_player_enabled and not self.player.is_dead and not self.player.is_locked:
             self.player.bot_controlled = True
             if self.bot_player.needs_repath:
                 self._repath_bot_from_current(force=False)
+            target = next(
+                (p for p in self.exit_portals if p.is_inverted == (self.player.gravity_dir < 0)),
+                self.exit_portals[0] if self.exit_portals else None,
+            )
             cmd = self.bot_player.compute_controls(
                 self.player,
                 delta,
@@ -2619,6 +2633,8 @@ class TrapDirector:
                 self._goal_positions,
                 self.platforms,
                 self.stairs,
+                solids=solids,
+                portal=target.hitbox if target else None,
             )
             self.player.set_bot_input(
                 float(cmd["move"]),
@@ -2630,7 +2646,6 @@ class TrapDirector:
             self.player.bot_controlled = False
             self.player.set_bot_input(0.0, False, False, False)
 
-        solids = self._collect_solid_rects()
         self.player.physics_step(
             delta,
             move_input,
@@ -2662,6 +2677,7 @@ class TrapDirector:
         # Spike collision check
         for sp in self.spikes:
             if sp.is_lethal and p_aabb.intersects(sp.hurt_rect):
+                self._death_source = sp
                 self.player.die("spike")
                 return
 
@@ -2844,6 +2860,23 @@ class TrapDirector:
         if plans_changed:
             self._sync_active_plans()
 
+    def _valid_relocation(self, kind: str, site: dict[str, Any]) -> bool:
+        plans = self._active_plan_holes, self._active_plan_walls, self._active_plan_spikes
+        if kind == "spike":
+            if self._spike_overlaps_invalid(site, *plans):
+                return False
+            area = site["rect"]
+        elif kind == "wall":
+            if self._wall_overlaps_holes_or_walls(site, *plans):
+                return False
+            area = self._wall_swept_rect(site)
+        else:
+            if self._hole_overlaps_invalid(site, *plans):
+                return False
+            hw = float(site["width"]) * 20
+            area = RectF(site["pos"].x - hw, site["pos"].y - 22, hw * 2, 44)
+        return not area.intersects(self.player.aabb.grow(12)) and not self._cand_overlaps_dynamic_world(area)
+
     def _maybe_relocate_traps_near_player(self) -> None:
         self._reclaim_redundant_traps()
         if self._relocate_timer > 0.0:
@@ -2880,70 +2913,41 @@ class TrapDirector:
         if not free_slots:
             return
 
-        best_kind, best_trap = self.rng.choice(free_slots)
-
-        cand_key = "spikes" if best_kind == "spike" else ("walls" if best_kind == "wall" else "holes")
-        pool = self._arena_candidates.get(cand_key, [])
-        if not pool:
-            return
-
-        old_fl_p = self._dyn_floor_plans.get(id(best_trap))
-        old_wl_p = self._dyn_wall_plans.get(id(best_trap))
-        old_sp_p = self._dyn_spike_plans.get(id(best_trap))
-        other_holes = [h for h in self._active_plan_holes if h is not old_fl_p]
-        other_walls = [w for w in self._active_plan_walls if w is not old_wl_p]
-        other_spikes = [s for s in self._active_plan_spikes if s is not old_sp_p]
-
-        scored: list[tuple[float, dict[str, Any]]] = []
-        for raw in pool:
-            c_pos: Vec2 = raw["pos"]
-            d_player = c_pos.distance_to(p_pos)
-            d_pred = c_pos.distance_to(pred)
-            if d_player < min_ahead or d_pred > max_ahead:
-                continue
-            if best_kind == "hole" and abs(c_pos.x - p_pos.x) < min_ahead:
-                continue
-
-            if best_kind == "spike":
-                if self._spike_overlaps_invalid(raw, other_holes, other_walls, other_spikes):
+        slots = dict(free_slots)
+        sites: dict[str, list[tuple[float, dict[str, Any]]]] = {}
+        for kind in slots:
+            sites[kind] = []
+            for raw in self._arena_candidates.get(kind + "s", []):
+                pos = raw["pos"]
+                distance = pos.distance_to(pred)
+                if pos.distance_to(p_pos) < min_ahead or distance > max_ahead:
                     continue
-                if self._cand_overlaps_dynamic_world(raw["rect"]):
+                if kind == "hole" and abs(pos.x - p_pos.x) < min_ahead:
                     continue
-            elif best_kind == "wall":
-                if self._wall_overlaps_holes_or_walls(raw, other_holes, other_walls, other_spikes):
+                if not self._valid_relocation(kind, raw):
                     continue
-                if self._cand_overlaps_dynamic_world(self._wall_swept_rect(raw)):
-                    continue
-            else:
-                if self._hole_overlaps_invalid(raw, other_holes, other_walls, other_spikes):
-                    continue
-                hw = float(raw["width"]) * 20.0
-                h_rect = RectF(c_pos.x - hw, c_pos.y - 22.0, hw * 2.0, 44.0)
-                if self._cand_overlaps_dynamic_world(h_rect):
-                    continue
+                ahead = (pos.x - p_pos.x) * dir_x > 25
+                repeated = int(raw["col"]) in self._recent_reloc_cols[-3:]
+                base = 0.35 * (1 - distance / max_ahead) + 0.20 * ahead - 0.10 * repeated
+                sites[kind].append((base, raw))
 
-            ahead_bonus = 60.0 if (c_pos.x - p_pos.x) * dir_x > 25.0 else 0.0
-            c_col = int(raw["col"])
-            rec_pen = -40.0 if c_col in self._recent_reloc_cols[-3:] else 0.0
-            sc = ahead_bonus + rec_pen - d_pred + self.rng.uniform(0.0, 65.0)
-            scored.append((sc, raw))
-
-        if not scored:
+        ranked = self.team.rank_sites(self._observation(pred), sites)
+        if not ranked:
             self._relocate_timer = 0.45
             return
 
-        scored.sort(key=lambda item: item[0], reverse=True)
         extra_rects = self._collect_platform_and_stair_rects()
         check_origin = self.player.position if self.player.on_floor else self.predictor.predicted_landing
         if check_origin.distance_to(p_pos) > 220.0:
             check_origin = self.player.spawn_position
 
         budget_deferred = False
-        for _, cand in scored[:2]:
+        for best_kind, cand in ranked:
+            best_trap = slots[best_kind]
             new_cand = dict(cand)
-            test_holes = list(other_holes)
-            test_walls = list(other_walls)
-            test_spikes = list(other_spikes)
+            test_holes = list(self._active_plan_holes)
+            test_walls = list(self._active_plan_walls)
+            test_spikes = list(self._active_plan_spikes)
 
             if best_kind == "spike":
                 test_spikes.append(new_cand)
@@ -2964,8 +2968,11 @@ class TrapDirector:
                 break
             self._last_verify_ms = float(verify["elapsed_ms"])
             if not verify["solvable"]:
+                self.team.events.append((self._sim_time, "gate", f"Rejected {best_kind} site"))
                 continue
 
+            self.team.placed_at(self._sim_time, best_kind, cand["pos"])
+            best_trap.group_id = "roaming"
             if best_kind == "spike":
                 ts_range_mult = float(self._active_spike_arm.get("range_mult", 1.0))
                 ts_tel_mult = float(self._active_spike_arm.get("telegraph_mult", 1.0))
@@ -3051,68 +3058,20 @@ class TrapDirector:
         self._maybe_relocate_traps_near_player()
         p_pos = self.player.position
 
-        # 1. Spikes (Thompson Sampling)
-        ts_lead = float(self._active_spike_arm.get("lead_time", 0.16))
-        ts_air_bias = float(self._active_spike_arm.get("air_bias", 0.0))
-        spike_pred = self.predictor.predicted_pos_at(ts_lead)
+        # Pressure tracks actual proximity, independent of which proposal won.
         for sp in self.spikes:
-            if not sp.visible or sp.always_extended or sp.role == "button":
-                continue
-            if sp.state == "EXTENDED":
+            if sp.visible and not sp.always_extended and sp.role != "button" and sp.state == "EXTENDED":
                 if id(sp) not in self._spike_pressured_ids and p_pos.distance_to(sp.position) < 62.0:
                     self._spike_pressured_ids.add(id(sp))
                     self._attempt_spike_pressures += 1
-                continue
-            if sp.state != "RETRACTED" or sp.role == "followup":
-                continue
-            dx = abs(spike_pred.x - sp.position.x)
-            dy = abs(spike_pred.y - sp.position.y)
-            trigger_dist = sp.trigger_range
-            if ts_air_bias > 0.5 and self.predictor.is_airborne:
-                trigger_dist *= 1.15
-            if self._tactic_profile == 1 and sp.role == "decoy":
-                trigger_dist *= 0.72
-            if dx <= trigger_dist and dy <= 118.0:
-                sp.trigger()
-                self._notify_agent_taunt(AgentType.SPIKE, "trap", sp.position)
-                self._trigger_followup_group(sp.group_id, sp)
-                break
-
-        # 2. Walls (GA)
-        ga_lead = float(self._active_wall_genome.get("lead_time", 0.16))
-        wall_pred = self.predictor.predicted_pos_at(ga_lead)
         for wl in self.walls:
-            if not wl.visible or wl.role == "button":
-                continue
-            if wl.state in ("SHIFTED", "MOVING"):
+            if wl.visible and wl.role != "button" and wl.state in ("SHIFTED", "MOVING"):
                 if id(wl) not in self._wall_pressured_ids and p_pos.distance_to(wl.position) < 78.0:
                     self._wall_pressured_ids.add(id(wl))
                     self._attempt_wall_pressures += 1
-                continue
-            if wl.role == "followup" or wl.state != "IDLE":
-                continue
-            dist = wall_pred.distance_to(wl.position)
-            if dist <= wl.trigger_range:
-                if self._tactic_profile == 2 and dist > wl.trigger_range * 0.78:
-                    continue
-                wl.trigger()
-                self._notify_agent_taunt(AgentType.WALL, "trap", wl.position)
-                self._trigger_followup_group(wl.group_id, wl)
-                break
 
-        # 3. Holes (Kalman)
-        hole_pred = self.predictor.predicted_pos_at(0.16)
-        for fl in self.floors:
-            if not fl.visible or fl.role in ("button", "followup") or fl.state != "SOLID":
-                continue
-            dx = abs(hole_pred.x - fl.position.x)
-            dy = abs(p_pos.y - fl.position.y)
-            if dx <= fl.trigger_range and dy <= 90.0:
-                if self._tactic_profile == 0 or not fl.trigger_on_step:
-                    fl.trigger()
-                    self._notify_agent_taunt(AgentType.HOLE, "trap", fl.position)
-                    self._trigger_followup_group(fl.group_id, fl)
-                    break
+        if self._sim_time >= self.team.next_vote:
+            self._run_trap_auction()
 
         # 4. Stair Manipulators (MCTS + Fairness Gate)
         for st in self.stairs:
@@ -3151,34 +3110,36 @@ class TrapDirector:
                 else:
                     self._coord_vetoed += 1
 
-    def _trigger_followup_group(self, group_id: str, source: Any) -> None:
-        if not group_id or group_id == "default" or self._coord_cooldown > 0.0:
+    def _observation(self, predicted: Vec2) -> Observation:
+        return Observation(
+            self._sim_time, self.player.position, self.player.velocity, predicted,
+            self.predictor.predicted_landing if self.predictor.has_landing else None,
+            self.predictor.is_airborne, self._tactic_profile,
+            float(self._active_spike_arm.get("air_bias", 0)),
+            float(self._active_wall_genome.get("combo_weight", 1)),
+        )
+
+    def _run_trap_auction(self) -> None:
+        leads = {
+            "hole": 0.16,
+            "spike": float(self._active_spike_arm.get("lead_time", 0.16)),
+            "wall": float(self._active_wall_genome.get("lead_time", 0.16)),
+        }
+        observations = {
+            kind: self._observation(self.predictor.predicted_pos_at(lead)) for kind, lead in leads.items()
+        }
+        traps = {"hole": self.floors, "spike": self.spikes, "wall": self.walls}
+        bid = self.team.decide(observations, traps, self._path_verified)
+        if bid is None:
             return
-        self._coord_cooldown = 0.55
-
-        def _fire() -> None:
-            if self.player.is_dead:
-                return
-            any_followup = False
-            for sp in self.spikes:
-                if sp.visible and sp is not source and sp.group_id == group_id and sp.role == "followup":
-                    sp.trigger()
-                    self._notify_agent_taunt(AgentType.SPIKE, "combo", sp.position)
-                    any_followup = True
-            for wl in self.walls:
-                if wl.visible and wl is not source and wl.group_id == group_id and wl.role == "followup":
-                    wl.trigger()
-                    self._notify_agent_taunt(AgentType.WALL, "combo", wl.position)
-                    any_followup = True
-            for fl in self.floors:
-                if fl.visible and fl is not source and fl.group_id == group_id and fl.role == "followup":
-                    fl.trigger()
-                    self._notify_agent_taunt(AgentType.HOLE, "combo", fl.position)
-                    any_followup = True
-            if self.gravity_on_laugh or any_followup:
-                self._maybe_laugh_and_flip(False)
-
-        self._schedule(0.30, _fire)
+        bid.trap.trigger(bid.warning)
+        if bid.trap.state != "TELEGRAPH":
+            return
+        self.team.commit(self._sim_time, bid)
+        agent = AgentType[bid.kind.upper()]
+        self._notify_agent_taunt(agent, "combo" if bid.partner else "trap", bid.trap.position)
+        if bid.partner or self.gravity_on_laugh:
+            self._maybe_laugh_and_flip(False)
 
     def _on_helper_button_pressed(self, group_id: str, _npc: HelperNPC) -> None:
         self.game_state.post_agent_feed("Friendly Bot", "Oops! Pressed the trap switch!", (71, 204, 173))
@@ -3205,6 +3166,7 @@ class TrapDirector:
             nearest.taunt_trap("surprise", True, 1.75)
 
     def _on_portal_cleared(self, portal: ExitPortal) -> None:
+        self.team.finish(self._sim_time)
         self.last_cleared_portal_pos = portal.position
         self.player.is_locked = True
         self.player.velocity = Vec2(0.0, 0.0)
@@ -3325,6 +3287,18 @@ class TrapDirector:
             self.bot_player.set_path(self.verified_path_points, current_pos=self.player.position)
 
     def _on_player_died(self, reason: str) -> None:
+        if reason == "pit":
+            self._death_source = next((
+                fl for fl in self.floors if fl.visible and fl.state == "OPEN"
+                and fl.solid_rect.left <= self.player.position.x <= fl.solid_rect.right
+                and 0 <= (self.player.position.y - fl.position.y) * self.player.gravity_dir <= 200
+            ), None)
+        elif reason == "wall":
+            self._death_source = next((
+                wl for wl in self.walls if wl.visible and wl.state in ("MOVING", "MOVING_HOME")
+                and wl.solid_rect.grow(4).intersects(self.player.aabb)
+            ), None)
+        self.team.finish(self._sim_time, self._death_source)
         self.game_state.record_death()
         self.game_state.clear_temp_gears()
 
@@ -3512,6 +3486,7 @@ class TrapDirector:
             "approved": self._coord_approved,
             "vetoed": self._coord_vetoed,
             "verify_ms": self._last_verify_ms,
+            "team": self.team.snapshot(),
             "bot_status": self.bot_player.status_text,
             "spike_arms": spike_arms_out,
             "wall_fitness_history": wall_fitness_history,

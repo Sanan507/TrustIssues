@@ -21,6 +21,30 @@ from trust_issues.ui import AIDebugOverlay, GameHUD, PortalZoomTransition
 from trust_issues.ui.screens import SettingsModal
 
 
+def test_pause_bot_toggle_syncs_intro_timer_and_first_debug_frame() -> None:
+    app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
+    app.load_level(1, use_shatter=False)
+    gs = app.game_state
+    assert app.hud.is_intro_active
+    app._open_pause()
+    app.pause_overlay._toggle_bot()
+    assert app.director.player.bot_controlled
+    assert not app.hud.is_intro_active and not gs.stage_intro_active
+    gs.set_ai_debug_enabled(True)
+    app.render_to_canvas()
+    assert app.debug_overlay.bot_btn.text.startswith("Bot: ON")
+    app._resume_play()
+    before = gs.level_elapsed_time
+    app.step(1 / 60)
+    assert gs.level_elapsed_time > before
+    app.load_level(2, use_shatter=False)
+    assert not app.hud.is_intro_active
+    app._toggle_bot()
+    app.render_to_canvas()
+    assert not app.director.player.bot_controlled
+    assert app.debug_overlay.bot_btn.text.startswith("Bot: OFF")
+
+
 def test_ui_screens_render_cleanly_headless() -> None:
     app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
     app.render_to_canvas()
@@ -185,6 +209,13 @@ def test_ai_debug_overlay_full_and_fallback_telemetry() -> None:
     # Reset to top-right when portal is lower
     overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
     assert overlay.panel_rect.right == VIEWPORT_W - 14
+
+    agent_pos = overlay._tab_agents_rect.center
+    event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=agent_pos)
+    assert overlay.handle_event(event, agent_pos)
+    assert overlay.active_tab == "agents"
+    overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
 
     # Switch to Charts tab and exercise all 4 sub-tabs + hover crosshairs/tooltips
     ch_pos = overlay._tab_charts_rect.center

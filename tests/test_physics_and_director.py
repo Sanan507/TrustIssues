@@ -60,6 +60,15 @@ def test_trap_director_headless_bot_sim_all_six_levels() -> None:
         assert telemetry["path_verified"] is True
         assert telemetry["approved"] >= 1
 
+        # A verified path alone does not prove the bot can execute it.
+        for _ in range(1200 - 120):
+            if director.last_cleared_portal_pos is not None:
+                break
+            director.step(1.0 / 60.0)
+        assert director.last_cleared_portal_pos is not None, (
+            lvl, director.player.position, director.bot_player.status_text, gs.deaths
+        )
+
 
 def test_progressive_level_difficulty_and_loud_death_sfx() -> None:
     assets = AssetManager(headless=True)
