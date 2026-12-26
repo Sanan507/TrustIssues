@@ -225,7 +225,7 @@ class GameHUD:
             (40, f"STAGE  {gs.current_level:02}", gs.get_level_info(gs.current_level)["name"]),
             (391, "TIME", gs.format_time(gs.level_elapsed_time)),
             (528, "DEATHS", gs.deaths),
-            (645, "GEARS", f"{gs.get_current_attempt_gear_count()}/{GEARS_PER_LEVEL}"),
+            (645, "GEARS", f"{gs.get_current_attempt_gear_count()} / {GEARS_PER_LEVEL}"),
         ):
             surface.blit(small.render(name, True, muted), (x, 12))
             surface.blit(digits.render(str(value), True, white), (x, 33))

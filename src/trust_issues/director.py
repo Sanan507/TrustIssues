@@ -30,10 +30,10 @@ from .level_loader import load_level_data
 from .math_utils import RectF, Vec2, clamp, clampi
 from .stage_themes import (
     StageTheme,
+    apply_stage_theme_to_bg,
     get_stage_theme,
     render_antigravity_cues,
 )
-from .vault_art import draw_terrain, glow, skyline
 
 try:
     from .particles import ParticleSystem
@@ -3601,8 +3601,18 @@ class TrapDirector:
             surf = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
             if not self.assets.headless and pygame.display.get_surface() is not None:
                 surf = surf.convert()
-            surf.blit(skyline(self.level_number), (0, 0))
-            draw_terrain(surf, self._live_solid_cells, self.theme.tile_accent_rgb)
+            bg = self.assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
+            graded_bg = apply_stage_theme_to_bg(bg, self.theme)
+            surf.blit(graded_bg, (0, 0))
+            base_tile = self.assets.get_scaled("sprites/tile_block.png", 40, 40)
+            tile_surf = self.assets.tint_surface(base_tile, self.theme.tile_tint)
+            accent_rgb = self.theme.tile_accent_rgb
+            for c, r in self._live_solid_cells:
+                tx = c * 40
+                ty = r * 40
+                surf.blit(tile_surf, (tx, ty))
+                if (c, r - 1) not in self._live_solid_cells:
+                    pygame.draw.line(surf, accent_rgb, (tx + 1, ty + 1), (tx + 38, ty + 1), 2)
             self._baked_arena_surf = surf
             self._baked_arena_dirty = False
         return self._baked_arena_surf
@@ -3636,12 +3646,8 @@ class TrapDirector:
             sp.render(target, self.assets)
 
         for portal in self.exit_portals:
-            center = portal.hitbox.center
-            target.blit(glow(70, (53, 244, 172)), (center.x - 70, center.y - 70))
             portal.render(target, self.assets)
         for gear in self.golden_gears:
-            if gear.visible and not gear.collected:
-                target.blit(glow(35, (255, 195, 52)), (gear.position.x - 35, gear.position.y - 35))
             gear.render(target, self.assets)
         for npc in self.helper_npcs:
             npc.render(target, self.assets)
