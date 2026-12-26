@@ -9,7 +9,7 @@ import pygame
 from ..config import CYAN_ACCENT, GEARS_PER_LEVEL, VIEWPORT_H, VIEWPORT_W
 from ..game_state import format_key_name
 from ..math_utils import clamp
-from .widgets import Button, draw_glass_panel, wrap_text
+from .widgets import Button, draw_glass_panel, draw_outlined_text, wrap_text
 
 if TYPE_CHECKING:
     from ..assets import AssetManager
@@ -46,14 +46,14 @@ class GameHUD:
         self._last_level_seen: int = self.game_state.current_level
 
         self.pause_btn = Button(
-            rect=pygame.Rect(VIEWPORT_W - 62, 12, 44, 40),
+            rect=pygame.Rect(VIEWPORT_W - 54, 12, 38, 34),
             text="",
             on_click=on_pause,
             style="glass",
             font_size=14,
         )
         self.ai_toggle_btn = Button(
-            rect=pygame.Rect(VIEWPORT_W - 172, 12, 100, 40),
+            rect=pygame.Rect(VIEWPORT_W - 54 - 8 - 84, 12, 84, 34),
             text="AI (F3)",
             on_click=self._handle_ai_toggle,
             style="glass",
@@ -171,8 +171,8 @@ class GameHUD:
         if self._controls_strip_alpha <= 0.01:
             return
         hints = self._build_control_hints()
-        f_key = assets.get_font("mono", 13)
-        f_lbl = assets.get_font("body", 14)
+        f_key = assets.get_font("mono", 11)
+        f_lbl = assets.get_font("body", 12)
         item_gap = 12
         pad_x = 14
         strip_h = 30
@@ -215,74 +215,120 @@ class GameHUD:
         surface.blit(strip_surf, (dest_x, dest_y))
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        gs = self.game_state
-        gold, white, cyan = (251, 201, 104), (248, 245, 230), (101, 230, 241)
-        title = assets.get_font("title", 25)
-        digits = assets.get_font("display", 21)
-        small = assets.get_font("display", 15)
-        f_body = assets.get_font("body", 15)
-        # The top two tile rows are solid in every arena. Reserve the lower rim
-        # for the actual ceiling edge, especially during gravity reversal.
-        pygame.draw.rect(surface, (15, 21, 35), (0, 0, VIEWPORT_W, 70))
-        pygame.draw.rect(surface, (26, 34, 50), (0, 0, VIEWPORT_W, 32))
-        pygame.draw.line(surface, (111, 87, 57), (0, 64), (VIEWPORT_W, 64), 2)
-        pygame.draw.line(surface, gold, (0, 64), (VIEWPORT_W, 64))
-        for x in (341, 451, 594, 710):
-            pygame.draw.line(surface, (62, 72, 91), (x, 17), (x, 48))
-        for radius, color in ((25, gold), (22, (41, 36, 43)), (18, (126, 93, 51))):
-            pygame.draw.polygon(surface, color, [(42, 32 - radius), (42 + radius, 32),
-                                                 (42, 32 + radius), (42 - radius, 32)])
-        number = digits.render(str(gs.current_level), True, white)
-        surface.blit(number, number.get_rect(center=(42, 32)))
-        stage = title.render(str(gs.get_level_info(gs.current_level)["name"]), True, white)
-        surface.blit(stage, stage.get_rect(midleft=(80, 32)))
-        for x, icon, value, color in (
-            (363, "icon_skull", str(gs.deaths), (255, 152, 136)),
-            (472, "icon_timer", gs.format_time(gs.level_elapsed_time), white),
-            (615, "golden_gear", f"{gs.get_current_attempt_gear_count()}/{GEARS_PER_LEVEL}", gold),
-        ):
-            surface.blit(assets.get_scaled(f"sprites/{icon}.png", 28, 28), (x, 18))
-            label = digits.render(value, True, color)
-            surface.blit(label, label.get_rect(midleft=(x + 35, 32)))
+        f_disp = assets.get_font("display", 15)
+        f_mono = assets.get_font("mono", 14)
+        f_dash = assets.get_font("display", 12)
+        f_body = assets.get_font("body", 14)
 
-        surface.blit(assets.get_scaled("sprites/icon_dash.png", 28, 28), (733, 18))
-        label = small.render("DASH", True, cyan if self._dash_ready else white)
-        surface.blit(label, label.get_rect(midleft=(765, 32)))
-        for i in range(6):
-            x = 820 + i * 18
-            points = [(x + 4, 25), (x + 18, 25), (x + 14, 39), (x, 39)]
-            pygame.draw.polygon(surface, (50, 65, 82), points)
-            if self._dash_ratio * 6 >= i + 1:
-                pygame.draw.polygon(surface, cyan if self._dash_ready else (63, 156, 184), points)
-                pygame.draw.line(surface, (192, 250, 255), points[0], points[1])
-        ai_key = format_key_name(gs.key_bindings.get("ai_debug", pygame.K_F3))
-        self.ai_toggle_btn.text = f"AI ({ai_key})"
-        ai_w = max(100, small.size(self.ai_toggle_btn.text)[0] + 38)
-        self.ai_toggle_btn.rect = pygame.Rect(self.pause_btn.rect.left - 10 - ai_w, 12, ai_w, 40)
-        if gs.bot_player_enabled:
-            label = small.render("BOT ON", True, (130, 243, 180))
-            surface.blit(label, label.get_rect(midright=(self.ai_toggle_btn.rect.left - 23, 32)))
-        for button in (self.ai_toggle_btn, self.pause_btn):
-            active = button is self.ai_toggle_btn and gs.ai_debug_enabled
-            bg = (52, 66, 88) if button.hovered else (32, 43, 63)
-            pygame.draw.rect(surface, bg, button.rect, border_radius=8)
-            border = gold if active or button.hovered else (82, 101, 124)
-            pygame.draw.rect(surface, border, button.rect, 1, border_radius=8)
-        ai = self.ai_toggle_btn.rect
-        pygame.draw.circle(surface, cyan if gs.ai_debug_enabled else (137, 153, 174), (ai.x + 17, 32), 4)
-        label = small.render(self.ai_toggle_btn.text, True, white)
-        surface.blit(label, label.get_rect(center=(ai.centerx + 8, 32)))
-        for off in (-6, 2):
-            pygame.draw.rect(surface, white, (self.pause_btn.rect.centerx + off, 24, 4, 16), border_radius=1)
+        badge_bg = (20, 25, 36, 230)
+        badge_border = (214, 173, 76, 158)
 
-        if self._feed_timer > 0 and self._feed_text and not self._intro_active:
-            message = self._feed_text
-            if f_body.size(message)[0] > 702:
-                message = wrap_text(message, f_body, 682)[0] + "..."
-            label = f_body.render(message, True, white)
-            rect = label.get_rect(center=(VIEWPORT_W // 2, VIEWPORT_H - 37)).inflate(34, 16)
-            draw_glass_panel(surface, rect, (18, 25, 39, 240), (*self._feed_accent, 240), radius=9)
-            surface.blit(label, label.get_rect(center=rect.center))
+        # Left stats badges
+        x = 16
+        y = 12
+        h = 34
+
+        title = self.game_state.get_level_title(self.game_state.current_level)
+        tw = f_disp.size(title)[0] + 22
+        draw_glass_panel(surface, pygame.Rect(x, y, tw, h), badge_bg, badge_border, radius=8)
+        draw_outlined_text(
+            surface, title, f_disp, (245, 237, 219), (13, 18, 25), (x + 11, y + 7), outline_px=1
+        )
+        x += tw + 8
+
+        # Deaths badge
+        d_txt = str(self.game_state.deaths)
+        dw = 34 + f_mono.size(d_txt)[0]
+        draw_glass_panel(surface, pygame.Rect(x, y, dw, h), badge_bg, badge_border, radius=8)
+        surface.blit(assets.get_scaled("sprites/icon_skull.png", 18, 18), (x + 8, y + 8))
+        surface.blit(f_mono.render(d_txt, True, (242, 245, 250)), (x + 30, y + 7))
+        x += dw + 8
+
+        # Timer badge
+        t_txt = self.game_state.format_time(self.game_state.level_elapsed_time)
+        tiw = 34 + f_mono.size(t_txt)[0]
+        draw_glass_panel(surface, pygame.Rect(x, y, tiw, h), badge_bg, badge_border, radius=8)
+        surface.blit(assets.get_scaled("sprites/icon_timer.png", 18, 18), (x + 8, y + 8))
+        surface.blit(f_mono.render(t_txt, True, (242, 245, 250)), (x + 30, y + 7))
+        x += tiw + 8
+
+        # Gears badge
+        g_cnt = self.game_state.get_current_attempt_gear_count()
+        g_txt = f"{g_cnt}/{GEARS_PER_LEVEL}"
+        gw = 34 + f_mono.size(g_txt)[0]
+        draw_glass_panel(surface, pygame.Rect(x, y, gw, h), badge_bg, badge_border, radius=8)
+        surface.blit(assets.get_scaled("sprites/golden_gear.png", 18, 18), (x + 8, y + 8))
+        surface.blit(f_mono.render(g_txt, True, (242, 245, 250)), (x + 30, y + 7))
+        x += gw + 8
+
+        # Dash badge
+        dash_w = 122
+        draw_glass_panel(surface, pygame.Rect(x, y, dash_w, h), badge_bg, badge_border, radius=8)
+        surface.blit(assets.get_scaled("sprites/icon_dash.png", 18, 18), (x + 8, y + 8))
+        bar_rect = pygame.Rect(x + 30, y + 11, 46, 12)
+        pygame.draw.rect(surface, (18, 23, 33), bar_rect, border_radius=4)
+        fill_w = int(round((bar_rect.w - 2) * self._dash_ratio))
+        if fill_w > 0:
+            pygame.draw.rect(
+                surface,
+                (61, 214, 240),
+                pygame.Rect(bar_rect.x + 1, bar_rect.y + 1, fill_w, bar_rect.h - 2),
+                border_radius=3,
+            )
+        pygame.draw.rect(surface, (66, 82, 107), bar_rect, width=1, border_radius=4)
+        dlbl = "DASH" if self._dash_ready else "..."
+        dcol = (107, 240, 255) if self._dash_ready else (166, 173, 189)
+        surface.blit(f_dash.render(dlbl, True, dcol), (x + 82, y + 9))
+
+        # Top-right AI quick-toggle pill (tracks configured ai_debug key binding)
+        kb = getattr(self.game_state, "key_bindings", {})
+        ai_key_lbl = format_key_name(kb.get("ai_debug", pygame.K_F3))
+        ai_pill_label = f"AI ({ai_key_lbl})"
+        f_ai = assets.get_font("display", 12)
+        ai_w = max(84, 30 + f_ai.size(ai_pill_label)[0])
+        ai_right = self.pause_btn.rect.left - 8
+        self.ai_toggle_btn.rect = pygame.Rect(ai_right - ai_w, 12, ai_w, 34)
+        self.ai_toggle_btn.text = ai_pill_label
+
+        # Top-right AI Brain toggle plate (matches beveled slate-brass vault HUD)
+        ai_on = bool(self.game_state.ai_debug_enabled)
+        ai_rect = self.ai_toggle_btn.rect
+        if ai_on:
+            ai_bg = (30, 36, 46, 242)
+            ai_br = (230, 184, 66, 235)
+        elif self.ai_toggle_btn.hovered:
+            ai_bg = (38, 44, 58, 240)
+            ai_br = (214, 173, 76, 215)
+        else:
+            ai_bg = badge_bg
+            ai_br = badge_border
+        draw_glass_panel(surface, ai_rect, ai_bg, ai_br, radius=8, top_accent=ai_on)
+        dot_col = (104, 194, 148) if ai_on else (118, 128, 146)
+        pygame.draw.circle(surface, dot_col, (ai_rect.x + 13, ai_rect.centery), 3)
+        if ai_on:
+            pygame.draw.circle(surface, (186, 242, 212), (ai_rect.x + 13, ai_rect.centery), 1)
+        ai_txt = f_ai.render(
+            ai_pill_label, True, (245, 237, 219) if ai_on else (206, 212, 224)
+        )
+        surface.blit(ai_txt, ai_txt.get_rect(midleft=(ai_rect.x + 22, ai_rect.centery)))
+
+        # Pause button
+        f_btn = assets.get_font("display", 14)
+        self.pause_btn.render(surface, f_btn)
+        p_col = (216, 222, 232) if self.pause_btn.hovered else (168, 176, 190)
+        pcx, pcy = self.pause_btn.rect.center
+        pygame.draw.rect(surface, p_col, pygame.Rect(pcx - 5, pcy - 7, 4, 14), border_radius=1)
+        pygame.draw.rect(surface, p_col, pygame.Rect(pcx + 1, pcy - 7, 4, 14), border_radius=1)
+
+        # Agent feed toast
+        if self._feed_timer > 0.0 and self._feed_text:
+            fw = min(760, f_body.size(self._feed_text)[0] + 28)
+            frect = pygame.Rect((VIEWPORT_W - fw) // 2, 54, fw, 30)
+            draw_glass_panel(
+                surface, frect, (33, 36, 48, 224), (*self._feed_accent, 255), radius=10, top_accent=False
+            )
+            ftxt = f_body.render(self._feed_text, True, (242, 244, 248))
+            surface.blit(ftxt, ftxt.get_rect(center=frect.center))
 
         # Stage-start story beat (bottom-center so top-half agents and gears stay unobstructed)
         if self._intro_active and self._intro_info:
@@ -305,7 +351,7 @@ class GameHUD:
 
             f_spk = assets.get_font("display", 17)
             f_bdy = assets.get_font("body", 15)
-            f_hint = assets.get_font("body", 14)
+            f_hint = assets.get_font("body", 12)
             spk = f"{self._intro_info.get('speaker', '')} — {self._intro_info.get('subtitle', '')}"
             surface.blit(f_spk.render(spk, True, accent), (crect.x + 86, crect.y + 12))  # type: ignore[arg-type]
 
@@ -317,5 +363,5 @@ class GameHUD:
 
             hint = f_hint.render("Timer paused — move or jump to start", True, (158, 173, 199))
             surface.blit(hint, (crect.x + 86, crect.bottom - 24))
-        elif gs.current_level == 1 and not gs.bot_player_enabled and self._feed_timer <= 0:
+        elif self.game_state.current_level == 1:
             self._render_control_strip(surface, assets)
