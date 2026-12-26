@@ -216,22 +216,45 @@ class GameHUD:
 
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         gs = self.game_state
-        white, muted, cyan = (242, 241, 234), (165, 176, 195), (104, 215, 220)
-        digits = assets.get_font("display", 20)
+        gold, white, cyan = (251, 201, 104), (248, 245, 230), (101, 230, 241)
+        title = assets.get_font("title", 25)
+        digits = assets.get_font("display", 21)
         small = assets.get_font("display", 15)
         f_body = assets.get_font("body", 15)
-        surface.fill("#101522", (0, 0, VIEWPORT_W, 78))
-        for x, name, value in (
-            (40, f"STAGE  {gs.current_level:02}", gs.get_level_info(gs.current_level)["name"]),
-            (391, "TIME", gs.format_time(gs.level_elapsed_time)),
-            (528, "DEATHS", gs.deaths),
-            (645, "GEARS", f"{gs.get_current_attempt_gear_count()} / {GEARS_PER_LEVEL}"),
+        # The top two tile rows are solid in every arena. Reserve the lower rim
+        # for the actual ceiling edge, especially during gravity reversal.
+        pygame.draw.rect(surface, (15, 21, 35), (0, 0, VIEWPORT_W, 70))
+        pygame.draw.rect(surface, (26, 34, 50), (0, 0, VIEWPORT_W, 32))
+        pygame.draw.line(surface, (111, 87, 57), (0, 64), (VIEWPORT_W, 64), 2)
+        pygame.draw.line(surface, gold, (0, 64), (VIEWPORT_W, 64))
+        for x in (341, 451, 594, 710):
+            pygame.draw.line(surface, (62, 72, 91), (x, 17), (x, 48))
+        for radius, color in ((25, gold), (22, (41, 36, 43)), (18, (126, 93, 51))):
+            pygame.draw.polygon(surface, color, [(42, 32 - radius), (42 + radius, 32),
+                                                 (42, 32 + radius), (42 - radius, 32)])
+        number = digits.render(str(gs.current_level), True, white)
+        surface.blit(number, number.get_rect(center=(42, 32)))
+        stage = title.render(str(gs.get_level_info(gs.current_level)["name"]), True, white)
+        surface.blit(stage, stage.get_rect(midleft=(80, 32)))
+        for x, icon, value, color in (
+            (363, "icon_skull", str(gs.deaths), (255, 152, 136)),
+            (472, "icon_timer", gs.format_time(gs.level_elapsed_time), white),
+            (615, "golden_gear", f"{gs.get_current_attempt_gear_count()}/{GEARS_PER_LEVEL}", gold),
         ):
-            surface.blit(small.render(name, True, muted), (x, 12))
-            surface.blit(digits.render(str(value), True, white), (x, 33))
-        surface.blit(small.render("DASH", True, muted), (774, 12))
-        surface.fill("#313b4e", (774, 43, 112, 5))
-        surface.fill(cyan if self._dash_ready else muted, (774, 43, round(112 * self._dash_ratio), 5))
+            surface.blit(assets.get_scaled(f"sprites/{icon}.png", 28, 28), (x, 18))
+            label = digits.render(value, True, color)
+            surface.blit(label, label.get_rect(midleft=(x + 35, 32)))
+
+        surface.blit(assets.get_scaled("sprites/icon_dash.png", 28, 28), (733, 18))
+        label = small.render("DASH", True, cyan if self._dash_ready else white)
+        surface.blit(label, label.get_rect(midleft=(765, 32)))
+        for i in range(6):
+            x = 820 + i * 18
+            points = [(x + 4, 25), (x + 18, 25), (x + 14, 39), (x, 39)]
+            pygame.draw.polygon(surface, (50, 65, 82), points)
+            if self._dash_ratio * 6 >= i + 1:
+                pygame.draw.polygon(surface, cyan if self._dash_ready else (63, 156, 184), points)
+                pygame.draw.line(surface, (192, 250, 255), points[0], points[1])
         ai_key = format_key_name(gs.key_bindings.get("ai_debug", pygame.K_F3))
         self.ai_toggle_btn.text = f"AI ({ai_key})"
         ai_w = max(100, small.size(self.ai_toggle_btn.text)[0] + 38)
@@ -242,9 +265,9 @@ class GameHUD:
         for button in (self.ai_toggle_btn, self.pause_btn):
             active = button is self.ai_toggle_btn and gs.ai_debug_enabled
             bg = (52, 66, 88) if button.hovered else (32, 43, 63)
-            pygame.draw.rect(surface, bg, button.rect, border_radius=4)
-            border = cyan if active or button.hovered else (82, 101, 124)
-            pygame.draw.rect(surface, border, button.rect, 1, border_radius=4)
+            pygame.draw.rect(surface, bg, button.rect, border_radius=8)
+            border = gold if active or button.hovered else (82, 101, 124)
+            pygame.draw.rect(surface, border, button.rect, 1, border_radius=8)
         ai = self.ai_toggle_btn.rect
         pygame.draw.circle(surface, cyan if gs.ai_debug_enabled else (137, 153, 174), (ai.x + 17, 32), 4)
         label = small.render(self.ai_toggle_btn.text, True, white)
@@ -258,7 +281,7 @@ class GameHUD:
                 message = wrap_text(message, f_body, 682)[0] + "..."
             label = f_body.render(message, True, white)
             rect = label.get_rect(center=(VIEWPORT_W // 2, VIEWPORT_H - 37)).inflate(34, 16)
-            pygame.draw.rect(surface, "#101522", rect, border_radius=4)
+            draw_glass_panel(surface, rect, (18, 25, 39, 240), (*self._feed_accent, 240), radius=9)
             surface.blit(label, label.get_rect(center=rect.center))
 
         # Stage-start story beat (bottom-center so top-half agents and gears stay unobstructed)
@@ -268,8 +291,14 @@ class GameHUD:
             crect = pygame.Rect((VIEWPORT_W - card_w) // 2, VIEWPORT_H - 134, card_w, card_h)
             self.intro_rect = crect
             accent = self._intro_info.get("color", (242, 199, 61))
-            pygame.draw.rect(surface, "#101522", crect, border_radius=5)
-            pygame.draw.rect(surface, accent, (crect.x, crect.y + 12, 3, crect.height - 24))
+            draw_glass_panel(
+                surface,
+                crect,
+                (22, 27, 40, 240),
+                (*accent, 255),  # type: ignore[misc]
+                radius=14,
+                top_accent=False,
+            )
             portrait_path = str(self._intro_info.get("portrait", "sprites/agent_spike.png"))
             psurf = assets.get_scaled(portrait_path, 58, 58)
             surface.blit(psurf, psurf.get_rect(center=(crect.x + 44, crect.centery)))

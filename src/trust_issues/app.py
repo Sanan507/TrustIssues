@@ -72,8 +72,7 @@ class TrustIssuesApp:
             win_w = max(640, int(round(VIEWPORT_W * scale)))
             win_h = max(360, int(round(VIEWPORT_H * scale)))
             self._windowed_size = (win_w, win_h)
-            self.window = pygame.display.set_mode(self._windowed_size, pygame.RESIZABLE)
-            pygame.display.set_caption("Trust-Issues")
+            self._set_display_mode(fullscreen=True)
             self.canvas = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
 
         self.assets = AssetManager(headless=headless)
@@ -199,20 +198,23 @@ class TrustIssuesApp:
 
     def toggle_fullscreen(self) -> None:
         """Toggle between native fullscreen and resizable windowed mode (safe headless)."""
-        self.is_fullscreen = not self.is_fullscreen
-        if self.headless or self.window is None:
+        if self.headless:
+            self.is_fullscreen = not self.is_fullscreen
             return
-        try:
-            if self.is_fullscreen:
+        if not self.is_fullscreen and self.window is not None:
+            self._windowed_size = self.window.get_size()
+        self._set_display_mode(fullscreen=not self.is_fullscreen)
+
+    def _set_display_mode(self, *, fullscreen: bool) -> None:
+        if fullscreen:
+            try:
                 self.window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-            else:
-                size = getattr(self, "_windowed_size", (VIEWPORT_W, VIEWPORT_H))
-                self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
-            pygame.display.set_caption("Trust-Issues")
-        except pygame.error:
-            self.is_fullscreen = False
-            size = getattr(self, "_windowed_size", (VIEWPORT_W, VIEWPORT_H))
-            self.window = pygame.display.set_mode(size, pygame.RESIZABLE)
+            except pygame.error:
+                fullscreen = False
+        if not fullscreen:
+            self.window = pygame.display.set_mode(self._windowed_size, pygame.RESIZABLE)
+        self.is_fullscreen = fullscreen
+        pygame.display.set_caption("Trust-Issues")
 
     def _start_new_run(self, play_story: bool = True) -> None:
         self.game_state.prepare_new_run(play_story=play_story)
