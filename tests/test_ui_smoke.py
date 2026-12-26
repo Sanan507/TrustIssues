@@ -186,6 +186,13 @@ def test_ai_debug_overlay_full_and_fallback_telemetry() -> None:
     overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
     assert overlay.panel_rect.right == VIEWPORT_W - 14
 
+    agent_pos = overlay._tab_agents_rect.center
+    event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=agent_pos)
+    assert overlay.handle_event(event, agent_pos)
+    assert overlay.active_tab == "agents"
+    overlay.render_card(canvas, full_director, assets)  # type: ignore[arg-type]
+    assert overlay.panel_rect.bottom <= VIEWPORT_H
+
     # Switch to Charts tab and exercise all 4 sub-tabs + hover crosshairs/tooltips
     ch_pos = overlay._tab_charts_rect.center
     ch_down = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=ch_pos)

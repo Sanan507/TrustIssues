@@ -53,7 +53,7 @@ _TERRA = (218, 102, 92)
 
 
 class AIDebugOverlay:
-    """Renders verified A* path, Kalman jump arc, in-world AI tags, and 2-tab AI Brain panel."""
+    """Renders verified A* path, Kalman jump arc, in-world AI tags, and agent decision panel."""
 
     def __init__(
         self,
@@ -65,7 +65,7 @@ class AIDebugOverlay:
         self.on_bot_toggle = on_bot_toggle
         self.on_replan = on_replan
 
-        self.active_tab: str = "live"  # "live" | "charts"
+        self.active_tab: str = "live"  # "live" | "charts" | "agents"
         self.detail_subtab: str = "spikes"  # "spikes" | "walls" | "platform" | "stairs"
 
         self._mouse_pos: tuple[int, int] = (-1, -1)
@@ -73,6 +73,7 @@ class AIDebugOverlay:
         self._stair_bar_rects: list[pygame.Rect] = []
         self._tab_live_rect = pygame.Rect(0, 0, 1, 1)
         self._tab_charts_rect = pygame.Rect(0, 0, 1, 1)
+        self._tab_agents_rect = pygame.Rect(0, 0, 1, 1)
         self._close_rect = pygame.Rect(0, 0, 1, 1)
         self._subtab_rects: dict[str, pygame.Rect] = {}
         self._card_cache: pygame.Surface | None = None
@@ -116,9 +117,10 @@ class AIDebugOverlay:
         pr = self.panel_rect.right - _PANEL_PAD
         self._close_rect = pygame.Rect(pr - 24, self.panel_rect.y + 4, 28, 28)
         tab_y = self.panel_rect.y + 34
-        half_w = (_PANEL_INNER_W - 6) // 2
-        self._tab_live_rect = pygame.Rect(px, tab_y, half_w, 24)
-        self._tab_charts_rect = pygame.Rect(px + half_w + 6, tab_y, _PANEL_INNER_W - half_w - 6, 24)
+        width = (_PANEL_INNER_W - 12) // 3
+        self._tab_live_rect = pygame.Rect(px, tab_y, width, 24)
+        self._tab_charts_rect = pygame.Rect(px + width + 6, tab_y, width, 24)
+        self._tab_agents_rect = pygame.Rect(pr - width, tab_y, width, 24)
 
         btn_y = self.panel_rect.bottom - 38
         self.bot_btn.rect = pygame.Rect(px, btn_y, 190, 28)
@@ -134,6 +136,9 @@ class AIDebugOverlay:
                 return True
             if self._tab_live_rect.collidepoint(mouse_pos):
                 self.active_tab = "live"
+                return True
+            if self._tab_agents_rect.collidepoint(mouse_pos):
+                self.active_tab = "agents"
                 return True
             if self._tab_charts_rect.collidepoint(mouse_pos):
                 self.active_tab = "charts"
@@ -750,6 +755,50 @@ class AIDebugOverlay:
             for i in range(5):
                 self._stair_bar_rects.append(pygame.Rect(px + 6 + i * slot_w, cy, slot_w, 112))
 
+    def _render_agents_tab(
+        self, card: pygame.Surface, team: dict[str, Any], x: int, right: int, y: int,
+        heading: pygame.font.Font, body: pygame.font.Font, mono: pygame.font.Font,
+    ) -> None:
+        colors = {"hole": _GOLD, "spike": _CORAL, "wall": _CYAN, "gate": _LAVENDER}
+        jumps, dashes, landings = team.get("profile", (0, 0, 0))
+        card.blit(heading.render("STAGE MEMORY", True, _GOLD), (x, y))
+        line = f"{jumps} jumps     {dashes} dashes     {landings} landings"
+        self._render_clipped(card, line, body, _TEXT_BODY, (x, y + 18), right - x)
+        y += 46
+        for key, result, title in (
+            ("sites", "placed", "PLACEMENT BIDS"),
+            ("bids", "winner", "ACTIVATION BIDS"),
+        ):
+            card.blit(heading.render(title, True, _GOLD), (x, y))
+            label = "Selected" if team.get(result) else "Held" if team.get(key) else "Watching"
+            status = body.render(label, True, _SAGE if team.get(result) else _TEXT_DIM)
+            card.blit(status, (right - status.get_width(), y))
+            bids = {kind: (reason, score) for kind, reason, score in team.get(key, ())}
+            for i, kind in enumerate(("hole", "spike", "wall")):
+                row = y + 21 + i * 24
+                won = team.get(result) == kind
+                if won:
+                    pygame.draw.rect(card, (38, 58, 58), (x - 3, row - 3, right - x + 6, 21), border_radius=4)
+                card.blit(heading.render(kind.title(), True, colors[kind]), (x, row))
+                reason, score = bids.get(kind, ("No bid", 0))
+                self._render_clipped(card, reason, body, _TEXT_BODY, (x + 49, row), 142)
+                pygame.draw.rect(card, _TRACK_BG, (right - 112, row + 5, 72, 6), border_radius=3)
+                if kind in bids:
+                    bar = (right - 112, row + 5, int(72 * score), 6)
+                    pygame.draw.rect(card, colors[kind], bar, border_radius=3)
+                    card.blit(mono.render(f"{score:.2f}", True, _TEXT_HI), (right - 31, row + 1))
+            y += 101
+        pygame.draw.line(card, _DIVIDER, (x, y), (right, y))
+        card.blit(heading.render("TEAM ACTIVITY", True, _GOLD), (x, y + 9))
+        events = team.get("events", ())
+        if not events:
+            card.blit(body.render("Waiting for the first proposal", True, _TEXT_DIM), (x, y + 31))
+        for i, (time, kind, message) in enumerate(reversed(events)):
+            row = y + 30 + i * 19
+            card.blit(mono.render(f"{time:5.1f}s", True, _TEXT_DIM), (x, row + 1))
+            card.blit(heading.render(kind.title(), True, colors[kind]), (x + 53, row))
+            self._render_clipped(card, message, body, _TEXT_BODY, (x + 100, row), right - x - 100)
+
     def _build_card_cache_key(
         self,
         director: TrapDirector,
@@ -811,6 +860,8 @@ class AIDebugOverlay:
             close_hov,
             tab_live_hov,
             tab_charts_hov,
+            self._tab_agents_rect.collidepoint(self._mouse_pos),
+            repr(info.get("team")) if self.active_tab == "agents" else "",
             subtab_hov,
             spark_hi,
             stair_hi,
@@ -851,6 +902,8 @@ class AIDebugOverlay:
         bot_on = bool(self.game_state.bot_player_enabled)
         if self.active_tab == "live":
             panel_h = 408 if bot_on else 390
+        elif self.active_tab == "agents":
+            panel_h = 514
         else:
             panel_h = 342
         self._sync_chrome_rects(panel_h, panel_x=panel_x)
@@ -902,7 +955,7 @@ class AIDebugOverlay:
         card.blit(st_s, st_r)
         pygame.draw.circle(card, status_col, (st_r.left - 7, st_r.centery), 3)
 
-        # Tabs (Overview / Analytics)
+        # Tabs
         local_tab_live = self._tab_live_rect.move(off_x, off_y)
         local_tab_charts = self._tab_charts_rect.move(off_x, off_y)
         self._draw_tab(
@@ -922,9 +975,15 @@ class AIDebugOverlay:
             f_btn,
         )
 
+        self._draw_tab(
+            card, self._tab_agents_rect.move(off_x, off_y), "Agents",
+            self.active_tab == "agents", self._tab_agents_rect.collidepoint(self._mouse_pos), f_btn,
+        )
         body_y = local_tab_live.bottom + 10
         if self.active_tab == "live":
             self._render_live_tab(card, director, info, px, pr, body_y, f_sec, f_body, f_small)
+        elif self.active_tab == "agents":
+            self._render_agents_tab(card, info.get("team", {}), px, pr, body_y, f_sec, f_body, f_tiny)
         else:
             # Save screen mouse pos & temporarily map into card-local coords for hover checks inside charts
             orig_mouse = self._mouse_pos

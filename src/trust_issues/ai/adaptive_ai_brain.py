@@ -13,6 +13,7 @@ from typing import Any
 
 from ..math_utils import Vec2, clamp, clampi, signf
 from .player_predictor import PlayerPredictor
+from .trap_team import clean_team
 
 WALL_FITNESS_HISTORY_CAP = 16
 RECENT_PLAN_HISTORY_CAP = 6
@@ -181,6 +182,7 @@ class AdaptiveAIBrain:
                 "wall_best_fitness": 0.5,
                 "wall_fitness_history": [0.5],
                 "total_attempts": 0,
+                "team": clean_team(None),
                 "recent_plans": _sanitize_recent_plans(None),
             }
         else:
@@ -192,6 +194,8 @@ class AdaptiveAIBrain:
                 mem[key]["recent_plans"] = _sanitize_recent_plans(mem[key].get("recent_plans"))
             else:
                 mem[key]["recent_plans"] = _sanitize_recent_plans(mem[key]["recent_plans"])
+        if "team" not in mem[key]:
+            mem[key]["team"] = clean_team(None)
         return mem[key]
 
     # ------------------------------------------------------------------
@@ -583,6 +587,7 @@ def sanitize_ai_memory(raw: Any) -> dict[str, dict[str, Any]]:
             "wall_best_fitness": wall_best_fitness,
             "wall_fitness_history": history,
             "total_attempts": _safe_int(entry.get("total_attempts"), 0, 0, 1_000_000),
+            "team": clean_team(entry.get("team")),
             "recent_plans": _sanitize_recent_plans(entry.get("recent_plans")),
         }
 

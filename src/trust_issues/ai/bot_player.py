@@ -6,7 +6,8 @@ import math
 from typing import TYPE_CHECKING, Any, Sequence
 
 from ..config import COLS, ROWS, TILE_SIZE
-from ..math_utils import Vec2, clampi
+from ..math_utils import RectF, Vec2, clampi
+from .motion_planner import MotionPlanner
 
 if TYPE_CHECKING:
     from ..entities.player import PlayerExplorer
@@ -17,6 +18,9 @@ class BotPlayer:
     """Autonomous test runner for Trust-Issues stages."""
 
     def __init__(self) -> None:
+        self.planner = MotionPlanner()
+        self._region_anchor = Vec2()
+        self._region_time = 0.0
         self.waypoints: list[Vec2] = []
         self.current_wp_idx: int = 0
         self.status_text: str = "Idle"
@@ -59,6 +63,8 @@ class BotPlayer:
             self._progress_anchor = Vec2(0.0, 0.0)
 
     def reset(self) -> None:
+        self.planner.steps.clear()
+        self._region_time = 0.0
         self.current_wp_idx = 1 if len(self.waypoints) > 1 else 0
         self.needs_repath = False
         self._stuck_timer = 0.0
@@ -194,6 +200,8 @@ class BotPlayer:
         goal_positions: list[Vec2],
         platforms: Sequence[Any] = (),
         stairs: Sequence[Any] = (),
+        solids: list[tuple[RectF, Any]] | None = None,
+        portal: RectF | None = None,
     ) -> dict[str, Any]:
         if player is None or player.is_dead or player.is_locked:
             return {"move": 0.0, "jump_pressed": False, "jump_released": False, "dash_pressed": False}
@@ -214,6 +222,36 @@ class BotPlayer:
             self.needs_repath = True
             self._overhang_timer = 0.0
             self._unstick_timer = 0.0
+
+        if solids is not None and portal is not None:
+            # A valid short plan can loop between two ledges on a switchback.
+            # Track progress across plans, including frames that return early below.
+            if self._region_time == 0 or body_pos.distance_to(self._region_anchor) > 155:
+                self._region_anchor = body_pos
+                self._region_time = 0.0
+            self._region_time += delta
+            if self._region_time >= 2.0 and on_floor:
+                self.needs_repath = True
+                self.planner.steps.clear()
+                self._region_time = 0.0
+            step = self.planner.next_step(
+                player, delta, solids, [sp.hurt_rect for sp in spikes if sp.visible], portal, self.waypoints
+            )
+            if step is not None:
+                if step.dash or player._dash_timer > 0:
+                    self.status_text = "Planned Dash"
+                elif step.jump or not on_floor:
+                    self.status_text = "Aiming for Landing"
+                else:
+                    self.status_text = "Following Plan"
+                return {
+                    "move": step.move,
+                    "jump_pressed": step.jump,
+                    "jump_released": step.release,
+                    "dash_pressed": step.dash,
+                }
+
+        # Fall back to reactive steering if no better landing was found within budget.
 
         live_goal = Vec2(1140.0, 578.0)
         if goal_positions:
