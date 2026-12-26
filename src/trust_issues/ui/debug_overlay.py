@@ -110,8 +110,8 @@ class AIDebugOverlay:
         if panel_x is not None:
             self.panel_rect.x = panel_x
         self.panel_rect.width = _PANEL_W
-        self.panel_rect.y = 56
-        self.panel_rect.height = min(panel_h, VIEWPORT_H - 68)
+        self.panel_rect.y = 84
+        self.panel_rect.height = min(panel_h, VIEWPORT_H - 96)
 
         px = self.panel_rect.x + _PANEL_PAD
         pr = self.panel_rect.right - _PANEL_PAD
@@ -158,10 +158,13 @@ class AIDebugOverlay:
         if not self.game_state.ai_debug_enabled:
             return
         self._mouse_pos = mouse_pos
-        bot_key = format_key_name(self.game_state.key_bindings.get("bot_toggle", pygame.K_b))
-        self.bot_btn.text = f"Bot: {'ON' if self.game_state.bot_player_enabled else 'OFF'} ({bot_key})"
+        self._sync_bot_label()
         self.bot_btn.update_hover(mouse_pos)
         self.replan_btn.update_hover(mouse_pos)
+
+    def _sync_bot_label(self) -> None:
+        bot_key = format_key_name(self.game_state.key_bindings.get("bot_toggle", pygame.K_b))
+        self.bot_btn.text = f"Bot: {'ON' if self.game_state.bot_player_enabled else 'OFF'} ({bot_key})"
 
     def _draw_world_tag(
         self,
@@ -894,6 +897,7 @@ class AIDebugOverlay:
     def render_card(self, surface: pygame.Surface, director: TrapDirector, assets: AssetManager) -> None:
         if not self.game_state.ai_debug_enabled:
             return
+        self._sync_bot_label()
         info = director.get_debug_telemetry()
         if not isinstance(info, dict):
             info = {}

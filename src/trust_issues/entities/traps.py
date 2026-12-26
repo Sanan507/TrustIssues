@@ -18,6 +18,7 @@ from ..math_utils import (
     ease_out_quad,
     lerpf,
 )
+from ..vault_art import lift, panel
 
 if TYPE_CHECKING:
     from ..assets import AssetManager
@@ -185,15 +186,7 @@ class TrapFloor:
     ) -> None:
         if not self.visible or self._modulate[3] <= 2:
             return
-        tile = assets.get_scaled("sprites/tile_block.png", 40, 40)
-        combined_tint = (
-            (tile_tint[0] * self._modulate[0]) // 255,
-            (tile_tint[1] * self._modulate[1]) // 255,
-            (tile_tint[2] * self._modulate[2]) // 255,
-            (tile_tint[3] * self._modulate[3]) // 255,
-        )
-        if combined_tint != (255, 255, 255, 255):
-            tile = assets.tint_surface(tile, combined_tint)
+        accent = accent_rgb or tile_tint[:3]
         w = float(max(1, self.width_tiles)) * 40.0
         for r in range(max(1, self.depth_tiles)):
             for c in range(max(1, self.width_tiles)):
@@ -201,9 +194,8 @@ class TrapFloor:
                 y = self.position.y - 20.0 + float(r) * 40.0 + self._visual_offset.y
                 ix = int(round(x))
                 iy = int(round(y))
-                surface.blit(tile, (ix, iy))
-                if r == 0 and accent_rgb is not None and self.state in ("SOLID", "TELEGRAPH"):
-                    pygame.draw.line(surface, accent_rgb, (ix + 1, iy + 1), (ix + 38, iy + 1), 2)
+                tile = panel(accent, r == 0, self.depth_tiles == 1, (ix // 40 + 3 * (iy // 40)) % 4)
+                surface.blit(assets.tint_surface(tile, self._modulate), (ix, iy))
                 if self.state == "TELEGRAPH":
                     # Non-color shape cue: fracture crack polyline + downward warning chevron
                     crack = [
@@ -581,9 +573,8 @@ class TrapWall:
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible:
             return
-        tile = assets.get_scaled("sprites/tile_block.png", 40, 40)
-        if self._modulate != (255, 255, 255, 255):
-            tile = assets.tint_surface(tile, self._modulate)
+        rim = (255, 106, 72) if self.state == "TELEGRAPH" else (206, 160, 102)
+        tile = assets.tint_surface(panel(rim, True, True, 0), self._modulate)
         w = float(max(1, self.width_tiles)) * 40.0
         h = float(max(1, self.height_tiles)) * 40.0
         for r in range(max(1, self.height_tiles)):
@@ -696,33 +687,14 @@ class TrapPlatform:
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible:
             return
-        w = float(max(2, self.width_tiles)) * 40.0
-        h = 22
-        tile = assets.get_scaled("sprites/tile_block.png", 40, h)
-        base_tint = (194, 224, 245, 255)
-        if self._rewind_timer > 0.0:
-            base_tint = (166, 235, 255, 255)
+        w = max(2, self.width_tiles) * 40
+        color = (79, 235, 255)
+        if self._rewind_timer > 0:
+            color = (195, 241, 255)
         elif self._telegraph_glow > 0.05:
-            t = self._telegraph_glow * 0.75
-            base_tint = (
-                int(lerpf(194, 255, t)),
-                int(lerpf(224, 199, t)),
-                int(lerpf(245, 107, t)),
-                255,
-            )
-        tile = assets.tint_surface(tile, base_tint)
-        for c in range(max(2, self.width_tiles)):
-            x = self.position.x + float(c) * 40.0 - w * 0.5
-            y = self.position.y - h * 0.5
-            surface.blit(tile, (int(round(x)), int(round(y))))
-
-        strip_rect = pygame.Rect(
-            int(round(self.position.x - w * 0.5 + 3.0)),
-            int(round(self.position.y - h * 0.5)),
-            int(round(w - 6.0)),
-            4,
-        )
-        pygame.draw.rect(surface, (71, 219, 240), strip_rect)
+            color = (255, 147, 64)
+        x, y = self.position.as_int_tuple()
+        surface.blit(lift(w, 22, color), (x - w // 2, y - 11))
 
 
 class TrapStairs:
@@ -924,7 +896,6 @@ class TrapStairs:
             return
         sw = int(self.STEP_SIZE.x)
         sh = int(self.STEP_SIZE.y)
-        base_tile = assets.get_scaled("sprites/tile_block.png", sw, sh)
         pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() * 0.014) if pygame.get_init() else 0.7
 
         for i in range(3):
@@ -956,49 +927,12 @@ class TrapStairs:
                 surface.blit(ghost, (rect.left - 2, rect.top - 2))
                 continue
 
-            # Underside drop shadow
-            shadow = pygame.Surface((sw, sh), pygame.SRCALPHA)
-            pygame.draw.rect(shadow, (12, 14, 22, 118), shadow.get_rect(), border_radius=3)
-            surface.blit(shadow, (rect.left, rect.top + 4))
-
-            # Beveled stone body
+            trim = (249, 192, 71)
             if self.state == "TELEGRAPH":
-                tint: tuple[int, int, int, int] = (255, int(lerpf(188, 224, pulse)), 112, 255)
+                trim = (255, 118, 54)
             elif self.state == "REWINDING":
-                tint = (168, 232, 255, 255)
-            elif self.state == "SHIFTED":
-                tint = (232, 222, 248, 255)
-            else:
-                tint = (204, 198, 212, 255)
-
-            tile = assets.tint_surface(base_tile, tint)
-            surface.blit(tile, rect)
-
-            # Stone bevel edges + outer frame
-            pygame.draw.rect(surface, (42, 46, 62), rect, width=1, border_radius=2)
-            pygame.draw.line(
-                surface, (238, 234, 226), (rect.left + 1, rect.top + 4), (rect.left + 1, rect.bottom - 2)
-            )
-            pygame.draw.line(
-                surface, (62, 58, 72), (rect.left + 2, rect.bottom - 2), (rect.right - 2, rect.bottom - 2)
-            )
-            pygame.draw.line(
-                surface, (62, 58, 72), (rect.right - 2, rect.top + 4), (rect.right - 2, rect.bottom - 2)
-            )
-
-            # Gold mechanical top trim with specular highlight
-            gold_trim = pygame.Rect(rect.left + 1, rect.top + 1, sw - 2, 4)
-            pygame.draw.rect(surface, (234, 184, 72), gold_trim)
-            pygame.draw.line(
-                surface,
-                (255, 238, 162),
-                (gold_trim.left + 2, gold_trim.top),
-                (gold_trim.right - 3, gold_trim.top),
-            )
-
-            # Corner brass rivets
-            for rx in (rect.left + 4, rect.right - 5):
-                pygame.draw.circle(surface, (242, 198, 96), (rx, rect.bottom - 5), 1)
+                trim = (126, 225, 255)
+            surface.blit(lift(sw, sh, trim), rect)
 
             # Glowing rune strip during telegraph / shift / rewind
             if self.state in ("TELEGRAPH", "SHIFTED", "REWINDING"):

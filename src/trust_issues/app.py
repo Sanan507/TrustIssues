@@ -140,6 +140,7 @@ class TrustIssuesApp:
         self._latched_jump_released: bool = False
         self._latched_dash_pressed: bool = False
 
+        self.game_state.on_bot_toggled.append(self._sync_bot)
         if bot_enabled:
             self.game_state.set_bot_player_enabled(True)
         if start_level is not None:
@@ -280,8 +281,13 @@ class TrustIssuesApp:
         self.audio.play_sfx("button", 0.04, -3.0)
         new_val = not self.game_state.bot_player_enabled
         self.game_state.set_bot_player_enabled(new_val)
+
+    def _sync_bot(self, enabled: bool) -> None:
         if self.director is not None:
-            self.director.on_bot_player_toggled(new_val)
+            self.director.on_bot_player_toggled(enabled)
+        if self.hud is not None and enabled:
+            self.hud.dismiss_stage_intro()
+            self.game_state.stage_intro_active = False
 
     def _replan_current(self) -> None:
         if (
