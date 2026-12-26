@@ -10,7 +10,7 @@ from trust_issues.ai import AdaptiveAIBrain, BotPlayer, LevelSolvabilityChecker,
 from trust_issues.ai.adaptive_ai_brain import WALL_FITNESS_HISTORY_CAP, sanitize_ai_memory
 from trust_issues.entities import PlayerExplorer
 from trust_issues.game_state import AI_MEMORY_KEY, GameState
-from trust_issues.math_utils import Vec2
+from trust_issues.math_utils import RectF, Vec2
 from trust_issues.storage import LocalStorage
 
 
@@ -378,3 +378,25 @@ def test_recent_plans_sanitize_round_trip() -> None:
     assert rp["plats"] == []
     assert rp["stairs"] == [[8, 11], [14, 9]]
 
+
+def test_bot_forecasts_without_moving_player_or_emitting_events() -> None:
+    player = PlayerExplorer(Vec2(100, 600))
+    player.on_floor = True
+    player.bot_controlled = True
+    events = []
+    player.on_jump.append(lambda *_: events.append("jump"))
+    player.on_dash.append(lambda *_: events.append("dash"))
+    player.on_land.append(lambda *_: events.append("land"))
+    bot = BotPlayer()
+    solids = [(RectF(0, 600, 1280, 40), None), (RectF(180, 520, 80, 80), None)]
+    bot.compute_controls(
+        player, 1 / 60, set(), [], [], [], [Vec2(1140, 600)],
+        solids=solids, portal=RectF(1120, 536, 40, 62),
+    )
+    assert bot.planner.steps
+    assert player.position == Vec2(100, 600)
+    assert player.velocity == Vec2()
+    assert player.bot_controlled and player.on_floor
+    assert not events and not player.afterimages
+    bot.reset()
+    assert not bot.planner.steps
