@@ -283,7 +283,7 @@ class ParticleSystem:
         self._sprite_cache[key] = surf
         return surf
 
-    def render(self, surface: pygame.Surface) -> None:
+    def render(self, surface: pygame.Surface, *, bursts: bool = True) -> None:
         # Soft ambient motes
         ac = self._ambient_color
         for m in self._ambient:
@@ -293,6 +293,8 @@ class ParticleSystem:
             sp = self._get_circle_sprite(rad, ac, max(16, alpha_q))
             surface.blit(sp, (int(round(m.x)) - sp.get_width() // 2, int(round(m.y)) - sp.get_height() // 2))
 
+        if not bursts:
+            return
         # Dynamic burst particles
         for p in self._particles:
             ratio = clamp(p.life / max(1e-4, p.max_life), 0.0, 1.0)

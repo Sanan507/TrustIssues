@@ -102,7 +102,7 @@ class TrapDirector:
         self.player._facing = initial_facing
         self.player.on_died.append(self._on_player_died)
         self._attach_player_particle_callbacks()
-        self.vault_fx = None if assets.headless else VaultEffects(game_state)
+        self.vault_fx = None if assets.headless else VaultEffects()
 
         self.exit_portals: list[ExitPortal] = []
         self._goal_positions: list[Vec2] = []
@@ -487,7 +487,7 @@ class TrapDirector:
         if self.team.opponent:
             self.team.opponent.respond("jump", self._sim_time)
         if self.vault_fx:
-            self.vault_fx.jump(pos, g_dir)
+            self.vault_fx.jump(pos, g_dir, self.player.velocity.x)
         if self.particles is not None:
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=6)
 
@@ -2609,6 +2609,9 @@ class TrapDirector:
         self._gravity_cooldown = max(0.0, self._gravity_cooldown - delta)
         self._bot_repath_cd = max(0.0, self._bot_repath_cd - delta)
 
+        if self.vault_fx:
+            self.vault_fx.update(delta, self.walls, self.floors)
+
         # Update dynamic visuals/timers on all traps & actors
         for sp in self.spikes:
             sp.update(delta)
@@ -2679,9 +2682,6 @@ class TrapDirector:
             self.player.bot_controlled = False
             self.player.set_bot_input(0.0, False, False, False)
 
-        if self.vault_fx:
-            self.vault_fx.update(delta, self.walls, self.floors)
-
         self.player.physics_step(
             delta,
             move_input,
@@ -2691,6 +2691,8 @@ class TrapDirector:
             solids,
         )
 
+        if self.vault_fx:
+            self.vault_fx.track(self.player)
         p_aabb = self.player.aabb
         for fl in self.floors:
             fl.update(delta, None if self.player.is_dead or self.player.is_locked else p_aabb)
@@ -3690,16 +3692,17 @@ class TrapDirector:
         for portal in self.exit_portals:
             portal.render(target, self.assets)
         for gear in self.golden_gears:
-            gear.render(target, self.assets)
+            if not self.vault_fx or not gear.collected:
+                gear.render(target, self.assets)
         for npc in self.helper_npcs:
             npc.render(target, self.assets)
 
         if self.vault_fx:
-            self.vault_fx.render(target, self.player, self.golden_gears, self.exit_portals)
-        self.player.render(target, self.assets)
+            self.vault_fx.render(target, self)
+        self.player.render(target, self.assets, ghosts=self.vault_fx is None)
 
         if self.particles is not None:
-            self.particles.render(target)
+            self.particles.render(target, bursts=self.vault_fx is None or self.player.is_dead)
 
         for ag in self.agents:
             ag.render(target, self.assets)

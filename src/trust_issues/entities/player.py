@@ -544,8 +544,8 @@ class PlayerExplorer:
         sh = max(4, int(round(rh * SPRITE_SCALE * squash.y)))
         return assets.get_sprite_scaled_cached(rel, sw, sh, flip_x=flip_x, flip_y=flip_y)
 
-    def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
-        for ghost in self.afterimages:
+    def render(self, surface: pygame.Surface, assets: AssetManager, *, ghosts: bool = True) -> None:
+        for ghost in self.afterimages if ghosts else ():
             g_surf = self._get_anim_surface(
                 assets, ghost.anim, ghost.frame, ghost.facing, ghost.gravity_dir, ghost.squash
             )
