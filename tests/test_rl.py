@@ -53,3 +53,105 @@ def test_rl_checkpoint_roundtrip(tmp_path):
     assert child[0] != weights[0]
     save(tmp_path / "stage1.json", 1, 2, 7, child)
     assert RLPolicy.load(1, tmp_path).weights == child
+
+
+def test_replay_requires_same_actions_and_seed(monkeypatch):
+    from trust_issues import league
+
+    calls = []
+
+    def run(level, seed, weights, *, training, trace):
+        calls.append(seed)
+        inputs = ([0.0] * 38, 0, False, False)
+        action = RLPolicy(weights).decide(*inputs)
+        trace.append((inputs, action))
+        return (action, 1, False)
+
+    monkeypatch.setattr(league, "rollout", run)
+    weights = initial(random.Random(3))
+    cache = {}
+    weights[1][0][-1] = 100
+    assert league.episode(1, 3, weights, cache)[0] == 0
+    assert league.episode(1, 3, weights, cache)[0] == 0
+    weights[1][1][-1] = 200
+    assert league.episode(1, 3, weights, cache)[0] == 1
+    league.episode(1, 4, weights, cache)
+    assert calls == [3, 3, 4]
+
+
+def test_challenge_stops_only_after_tie_impossible(monkeypatch):
+    from trust_issues import league
+
+    calls = []
+
+    def fail(level, seed, weights, cache):
+        calls.append(seed)
+        return (0, 1, False)
+
+    monkeypatch.setattr(league, "episode", fail)
+    prior = [(1, 1, True)] * 9 + [(0, 1, False)]
+    assert league.challenge(1, None, prior, {}) is None
+    assert calls == [league.TRAIN + 9, league.TRAIN]
+
+
+def test_layout_cache_isolates_returned_paths():
+    from trust_issues.ai.solvability_checker import LevelSolvabilityChecker as checker
+    from trust_issues.math_utils import Vec2
+
+    args = ({(i, 15) for i in range(32)}, [], [], Vec2(100, 600), [Vec2(300, 600)], 1)
+    first = checker._search_path(*args)
+    assert first["path_points"]
+    first["path_points"].clear()
+    assert checker._search_path(*args)["path_points"]
+
+
+def test_training_resumes_failed_stage_after_full_test(tmp_path, monkeypatch):
+    import json
+    import sys
+
+    from trust_issues import league
+
+    calls = []
+
+    def play(level, seed, weights, **kwargs):
+        calls.append((level, seed))
+        win = level != 6 or not 200120 <= seed < 200131
+        return (5000 if win else 0, 1, win)
+
+    monkeypatch.setattr(league, "rollout", play)
+    monkeypatch.setattr(sys, "argv", ["league", "--output", str(tmp_path), "--batch", "1"])
+    league.main()
+    status = tmp_path / "progress.json"
+    first = json.loads(status.read_text())
+    assert first["test"]["wins"]["6"] == 89
+    assert not first["complete"]
+    assert "6" not in first["passed"]
+    assert len(first["passed"]) == 5
+    assert sum(200120 <= seed < 200220 for _, seed in calls) == 600
+    before = len(calls)
+    league.main()
+    assert all(level == 6 for level, _ in calls[before:])
+    assert len(calls) > before
+
+
+def test_diagnostics_match_original_rollout():
+    weights = RLPolicy.load(3).weights
+    audit = {}
+    result = rollout(3, 50000, weights, training=False, audit=audit)
+    assert result == rollout(3, 50000, weights, training=False)
+    assert audit["outcome"] == "clear"
+    assert "end_x" in audit and "end_y" in audit
+
+
+def test_diagnostics_reject_overlapping_seeds(tmp_path, monkeypatch):
+    import sys
+
+    from trust_issues.diagnose import main
+
+    save(tmp_path / "stage4.json", 4, 1, 100, initial(random.Random(1)))
+    monkeypatch.setattr(
+        sys, "argv", ["diagnose", "--directory", str(tmp_path), "--seed", "109", "--levels", "4"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2

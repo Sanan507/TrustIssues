@@ -12,19 +12,28 @@ from .director import TrapDirector
 from .storage import LocalStorage
 
 
-def rollout(level, seed, weights, *, training=True):
+def rollout(level, seed, weights, *, training=True, trace=None, audit=None):
     random.seed(seed)
     game = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False), bot_enabled=True)
     game.game_state.begin_level(level)
-    policy = RLPolicy(weights)
+    policy = RLPolicy(weights, trace=trace)
     d = TrapDirector(level, game.game_state, game.audio, game.assets, random.Random(seed), rl_policy=policy)
     spawn = d.player.position
+    if audit is not None:
+        audit.update(outcome="timeout", highest_y=spawn.y)
+        d.player.on_died.append(lambda reason: audit.update(outcome=reason))
     best = 0
     landings = {}
     improved = 0
     for tick in range(720 if level in (4, 6) else 360):
         d.step(FIXED_DT)
+        if audit is not None:
+            audit["end_x"], audit["end_y"] = d.player.position.as_int_tuple()
+            if d.player.on_floor:
+                audit["highest_y"] = min(audit["highest_y"], d.player.position.y)
         if d.last_cleared_portal_pos is not None:
+            if audit is not None:
+                audit["outcome"] = "clear"
             return 5000 - tick, tick + 1, True
         if d.player.is_dead:
             return best - 80, tick + 1, False

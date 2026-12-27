@@ -5,6 +5,7 @@ from __future__ import annotations
 import heapq
 import math
 import time
+from functools import lru_cache
 from typing import Any
 
 from ..config import COLS, ROWS, TILE_SIZE
@@ -232,6 +233,15 @@ class LevelSolvabilityChecker:
         if start_cell[0] < 0:
             return {"solvable": False, "path_points": [], "nodes_explored": 0}
 
+        result = cls._from_cell(
+            frozenset(solid), tuple(wall_rects), tuple(spike_rects), start_cell,
+            tuple(goal_positions), gravity_dir
+        )
+        return {**result, "path_points": list(result["path_points"])}
+
+    @classmethod
+    @lru_cache(maxsize=1024)
+    def _from_cell(cls, solid, wall_rects, spike_rects, start_cell, goal_positions, gravity_dir):
         goal_rects: list[RectF] = []
         for gp in goal_positions:
             if gravity_dir > 0:
@@ -253,6 +263,10 @@ class LevelSolvabilityChecker:
         spike_boxes = [(sr.x, sr.y, sr.right, sr.bottom) for sr in spike_rects]
         goal_boxes = [(gr.x, gr.y, gr.right, gr.bottom) for gr in goal_rects]
 
+        solid_grid = bytes(solid_grid)
+        wall_boxes = tuple(wall_boxes)
+        spike_boxes = tuple(spike_boxes)
+        goal_boxes = tuple(goal_boxes)
         start_feet = cls._cell_to_feet(start_cell, gravity_dir)
         counter = 0
         open_heap: list[tuple[float, int, tuple[int, int]]] = [
@@ -345,7 +359,7 @@ class LevelSolvabilityChecker:
                 ivx = preset.x * SAFE_MOVE_SPEED
                 ivy = preset.y * float(gravity_dir)
                 for sp_feet in start_points:
-                    landed = cls._simulate_arc_fast(
+                    landed = cls._cached_arc(
                         solid_grid,
                         wall_boxes,
                         spike_boxes,
@@ -395,6 +409,11 @@ class LevelSolvabilityChecker:
         pts = [cls._cell_to_feet(c, gravity_dir) + Vec2(0.0, y_off) for c in cells]
         pts.append(goal_pos + Vec2(0.0, y_off))
         return pts
+
+    @classmethod
+    @lru_cache(maxsize=32768)
+    def _cached_arc(cls, grid, walls, spikes, goals, x, y, vx, vy, gravity):
+        return cls._simulate_arc_fast(grid, walls, spikes, goals, x, y, vx, vy, gravity)
 
     @classmethod
     def _simulate_arc_fast(

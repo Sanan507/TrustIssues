@@ -1,8 +1,11 @@
-## Summary
-Describe what this PR changes and which phase in `docs/ROADMAP.md` it targets.
+## What changed?
 
-## Checks
-- [ ] `python -m pytest -v` passes with 0 failures
-- [ ] `python -m ai2dgame.main --headless` runs without errors
-- [ ] Added or updated unit tests in `tests/` for changed behavior
-- [ ] Updated `docs/ARCHITECTURE.md` or `docs/ROADMAP.md` if needed
+Describe the player-visible change or the experiment and its hypothesis.
+
+## Verification
+
+- [ ] Ran `python -m ruff check src tests` and `python -m pytest -q`.
+- [ ] Ran the affected stage with `python -m trust_issues --level 4 --bot` or the relevant controller.
+- [ ] For controller changes, reported checkpoint, seeds, first-attempt clears and failures per stage.
+- [ ] For standalone RL, confirmed the controller receives no planner actions or path.
+- [ ] Documented new assets and any permission or attribution requirements.
