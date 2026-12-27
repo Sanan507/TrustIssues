@@ -1,4 +1,4 @@
-"""CPU PPO-Clip for the standalone network. Train readouts over frozen nonlinear features."""
+"""Standalone PPO-Clip with optional full-network PyTorch training."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ import operator
 import random
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 from .ai.neural import forward
 from .ai.rl_policy import MODEL_DIR, RLPolicy
@@ -76,6 +77,8 @@ class Step:
     reward: float = 0.0
     advantage: float = 0.0
     target: float = 0.0
+    features: list | None = None
+    landing: int = 0
 
 
 def gae(steps, gamma=0.99, lam=0.95):
@@ -102,7 +105,7 @@ class Sampler(RLPolicy):
         mask = (jump_blocked, dash_blocked)
         probs = probabilities(self.theta, x, *mask)
         a = self.rng.choices(range(ACTIONS), weights=probs)[0]
-        self.steps.append(Step(x, mask, a, probs[a], dot(self.critic, x)))
+        self.steps.append(Step(x, mask, a, probs[a], dot(self.critic, x), features=features, landing=landing))
         return a
 
 
@@ -195,12 +198,17 @@ def update(record, steps, rng):
     unpack(record["weights"], theta)
 
 
-def initialize(root, source):
+def initialize(root, source, full=False):
     root.mkdir(parents=True, exist_ok=True)
     for level in range(1, 7):
         path = root / f"stage{level}.json"
         if path.exists():
-            if json.loads(path.read_text()).get("algorithm") != "ppo":
+            saved = json.loads(path.read_text())
+            if (
+                saved.get("algorithm") != "ppo"
+                or saved.get("full", False) != full
+                or saved.get("level") != level
+            ):
                 raise ValueError("Use an empty output directory or a PPO run")
             continue
         parent = json.loads((source / path.name).read_text())
@@ -212,11 +220,12 @@ def initialize(root, source):
             dict(
                 level=level,
                 algorithm="ppo",
+                full=full,
                 trial=0,
-                seed=3000000 + level * 10000,
+                seed=(5000000 if full else 3000000) + level * 10000,
                 source_trial=parent["trial"],
                 weights=weights,
-                critic=[0.0] * WIDTH,
+                critic=parent.get("critic", [0.0] * WIDTH) if full else [0.0] * WIDTH,
                 actor_opt={},
                 value_opt={},
                 episodes=0,
@@ -229,14 +238,23 @@ def evaluate(level, w, seed, count):
     return sum(rollout(level, s, w, training=False)[2] for s in range(seed, seed + count))
 
 
-def run(root, source, rounds, episodes):
-    initialize(root, source)
+def run(root, source, rounds, episodes, full=False):
+    train_step = update
+    if full:
+        import torch
+
+        from .full_ppo import update as train_step
+
+        torch.set_num_threads(1)
+    initialize(root, source, full)
     status = root / "progress.json"
     state = (
         json.loads(status.read_text())
         if status.exists()
-        else dict(next_seed=4000000, passed={}, validation={})
+        else dict(next_seed=6000000 if full else 4000000, passed={}, validation={}, full=full)
     )
+    if state.get("full", False) != full:
+        raise ValueError("Incompatible training directory")
     if state.get("complete"):
         return
 
@@ -255,7 +273,8 @@ def run(root, source, rounds, episodes):
             if key in state["passed"]:
                 continue
             r = json.loads(path.read_text())
-            if key in state["validation"] or level in (4, 6):
+            started = perf_counter()
+            if full or key in state["validation"] or level in (4, 6):
                 rng = random.Random(8000000 + level + 10 * r["trial"])
                 steps = []
                 wins = 0
@@ -265,19 +284,24 @@ def run(root, source, rounds, episodes):
                     wins += win
                     steps.extend(trajectory)
                     r["episodes"] += 1
-                update(r, steps, rng)
+                train_step(r, steps, rng)
                 r["trial"] += 1
                 r["decisions"] += len(steps)
                 write(path, r)
                 print(
-                    f"stage {level} update {r['trial']} sampled {wins}/{episodes} decisions {len(steps)}",
+                    f"stage {level} update {r['trial']} sampled {wins}/{episodes} decisions {len(steps)}"
+                    f" elapsed {perf_counter() - started:.2f}s",
                     flush=True,
                 )
-                if r["trial"] % 5:
+                if r["trial"] % 5 and not (full and r["trial"] == 1):
                     continue
+            started = perf_counter()
             seed = reserve(20)
             wins = evaluate(level, r["weights"], seed, 20)
-            print(f"stage {level} validation {seed} {wins}/20", flush=True)
+            print(
+                f"stage {level} validation {seed} {wins}/20 elapsed {perf_counter() - started:.2f}s",
+                flush=True,
+            )
             best = state["validation"].get(key, {}).get("best", -1)
             if wins > best:
                 (root / "best").mkdir(exist_ok=True)
@@ -304,16 +328,25 @@ def run(root, source, rounds, episodes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--warm-start", type=Path, default=MODEL_DIR)
-    parser.add_argument("--output", type=Path, default=Path("rl_runs/ppo"))
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--full-network", action="store_true", help="Use PyTorch to update every layer")
     parser.add_argument("--episodes", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--until-target", action="store_true")
     args = parser.parse_args()
+    if args.output is None:
+        args.output = Path("rl_runs/full_ppo" if args.full_network else "rl_runs/ppo")
     if args.output.resolve() in (MODEL_DIR.resolve(), args.warm_start.resolve()):
         parser.error("Choose a separate output directory")
     if min(args.rounds, args.episodes) < 1:
         parser.error("Use positive counts")
-    run(args.output, args.warm_start, None if args.until_target else args.rounds, args.episodes)
+    run(
+        args.output,
+        args.warm_start,
+        None if args.until_target else args.rounds,
+        args.episodes,
+        args.full_network,
+    )
 
 
 if __name__ == "__main__":

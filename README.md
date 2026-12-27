@@ -164,17 +164,17 @@ The original sensor looked 240 pixels right and 40 left. Stage 6 starts toward t
 <details open>
 <summary>Fine-tune the existing bot with PPO</summary>
 
-The actor starts with the trained stage weights. A new critic learns to estimate future reward. Each update uses fresh game attempts, and evaluation always runs the standalone controller without a planner.
+Use PyTorch to tune every layer of the standalone bot. Start from a folder containing six saved policies. If you have no local run yet, omit `--warm-start rl_runs/ppo/best` to start from the bundled policies.
 
 ```powershell
-# From the bundled weights, or add --warm-start rl_runs/vision for local checkpoints
-python -m trust_issues.ppo --output rl_runs/ppo --until-target
+python -m pip install -e ".[training]"
+python -m trust_issues.ppo --full-network --warm-start rl_runs/ppo/best --output rl_runs/full_ppo --until-target
 ```
 
 Stop with Ctrl+C and repeat the command to resume. Use a new output directory for a different starting model. To watch a saved stage while training, run the following in another terminal.
 
 ```powershell
-python -m trust_issues --rl --rl-dir rl_runs/ppo --level 4
+python -m trust_issues --rl --rl-dir rl_runs/full_ppo --level 4
 ```
 
 [How PPO learns and how to read the results](docs/experiments.md#ppo-fine-tuning)

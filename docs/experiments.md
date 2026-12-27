@@ -4,6 +4,28 @@
 
 ## PPO fine-tuning
 
+### Full network
+
+Install the optional training dependencies with `python -m pip install -e ".[training]"`. The game can play exported policies without PyTorch. For a bounded trial run:
+
+```powershell
+python -m trust_issues.ppo --full-network --rounds 1 --output rl_runs/full-demo
+```
+
+For continuous training from the best saved readout-only checkpoints:
+
+```powershell
+python -m trust_issues.ppo --full-network --warm-start rl_runs/ppo/best --output rl_runs/full_ppo --until-target
+```
+
+The laptop run uses an immutable copy of the starting models in `rl_runs/full_source`. Each policy keeps its original action scores, landing offsets and available critic weights. Adam starts fresh for the enlarged parameter set. The full trainer saves its optimizer moments as numeric JSON and restores them on resume. Use a different folder for each mode.
+
+The game samples actions with the same standalone policy as before. During updates PyTorch recomputes activations from the raw observation, landing height and action mask. Gradients reach both hidden branches, action outputs, climbing offsets where present and the critic. Adam rates are 0.0003 for the policy and 0.003 for the value readout. The loss includes smooth L1 value loss weighted by 0.1 and an entropy bonus weighted by 0.005. Global gradient norm is capped at 0.5.
+
+All six policies train before their first 20-attempt validation. Further validation runs every five updates for each unfinished stage. Training seed ranges start at 5,000,000 plus 10,000 times the level number. Validation and final tests use fresh ranges starting at 6,000,000. The 18/20 qualification and 90/100 per-stage joint test are unchanged. The log reports seconds per batch and validation. These describe throughput, not a guarantee of eventual success.
+
+### Readout-only baseline
+
 ```powershell
 python -m trust_issues.ppo --warm-start rl_runs/vision --output rl_runs/ppo --until-target
 ```
