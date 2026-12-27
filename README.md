@@ -1,202 +1,112 @@
-# Trust-Issues
+# Trust Issues
 
-A 2D adaptive-trap platformer for **CS-272 (Artificial Intelligence)** written in pure Python using **pygame-ce**. Three scheming trap agents coordinate collapsible floors, sliding walls, retractable spikes, adaptive moving platforms, and dynamic stairs in response to player behavior across 6 stages with A* checks for candidate layouts.
+**A six-stage platformer where the traps study how you play.**  
+CS-272 · Artificial Intelligence · Python 3.11+ · pygame-ce
 
-> **Branch archive:** The earlier prototype is preserved on `legacy-python`.
+![Shifting Gauntlet gameplay with the player airborne between moving stairs and the trap agents announcing their targets](docs/shifting-gauntlet.jpg)
 
-## Setup
+Jump early to clear a pit and a spike agent may target your landing. Dash through the next corridor and a wall agent may try to close it. In **Trust Issues**, the same arena lets you play against those agents, inspect their decisions, then hand the controls to a search algorithm or a trained neural network.
 
-Requires Python 3.11+ (tested on Python 3.14).
+[Quick start](#quick-start) · [AI systems](#how-the-vault-reacts) · [Results](#can-the-network-beat-the-vault) · [Training guide](docs/experiments.md) · [Rights](LICENSE)
+
+## Quick start
+
+From a fresh checkout of `feature/standalone-rl`, run these commands in PowerShell at the repository root. Keep the checkout intact so the game can find its assets and levels.
 
 ```powershell
-python -m pip install -r requirements.txt
-# Optional editable install (or set PYTHONPATH=src):
+py -3.12 -m venv .venv/game
+.\.venv\game\Scripts\Activate.ps1
 python -m pip install -e ".[dev]"
-```
-
-## Run & Test
-
-```powershell
-# If not installed editably, point Python at src/:
-$env:PYTHONPATH = "src"
-
-# Play the game
 python -m trust_issues
-
-# Jump straight to a specific stage (1..6) with the Bot Player enabled
-python -m trust_issues --level 6 --bot
-
-# Run a headless bot simulation (no window)
-python -m trust_issues --headless --level 1 --ticks 240
-
-# Run tests and linter
-python -m pytest -v
-python -m ruff check src tests
 ```
 
-## Standalone reinforcement learning
+On macOS or Linux, use `python3 -m venv .venv/game` and `source .venv/game/bin/activate` for the first two steps. If PowerShell blocks activation, invoke `.\.venv\game\Scripts\python.exe` directly in place of `python`.
 
-Use `--rl` to play with a stage-specific neural policy. This mode constructs no
-BotPlayer or MotionPlanner. The trap director still checks layout solvability for
-the game, but those paths are never supplied to the RL controller.
+### A two-minute team demo
 
-```powershell
-$env:PYTHONPATH = "src"
-python -m trust_issues --rl --level 3
-python -m trust_issues.train_rl --evaluate-only --eval-seed 50000 --eval-runs 5
+1. Run `python -m trust_issues --level 4 --bot`. Watch how the planner changes direction to climb toward the portal.
+2. Press **F3** or **Tab** and select **Agents**. Watch which trap wins a placement bid and which proposals the director rejects. Press **B** to take control.
+3. Run `python -m trust_issues --level 4 --rl --rl-dir experiments/2026-12-27`. Watch the learned controller attempt the same stage. For a controlled comparison of layouts, use the seeded diagnostic below.
 
-# Train separately from the bundled checkpoints, using the real game headlessly
-python -m trust_issues.train_rl --levels 1 2 3 5 --trials 40
-python -m trust_issues.train_rl --levels 4 6 --practice 1000 --trials 70 --seed 31000
-python -m trust_issues --rl --rl-dir rl_runs --level 1
+| Input | Action |
+| --- | --- |
+| A / D or arrow keys | Move |
+| Space, W or Up | Jump. Release early for a shorter jump |
+| Shift, K or X | Dash |
+| R / Esc | Retry / pause |
+| B / F3 | Toggle bot / inspect AI |
+| F11 or Alt+Enter | Switch fullscreen and windowed play |
 
-# Continue search from saved weights into a different directory
-python -m trust_issues.train_rl --warm-start rl_runs --output rl_runs/next --levels 1 --seed 41000
-```
+## How the vault reacts
 
-Training uses **evolutionary policy search**, a gradient-free reinforcement
-learning method. Each candidate network controls the player through an episode.
-Better returns select parents for the next weight mutations. New runs start with
-random weights and action biases favoring forward movement. Training uses no
-demonstrations. Training and evaluation use temporary in-memory game saves.
+The director observes velocity, jumps, dashes and landing patterns. Trap agents compete for placement and activation. The director checks the proposed geometry, enforces warning windows and tracks which agents contributed to a death. A* checks whether the layout has a plausible route under the jump model. Timing can still make a particular attempt difficult.
 
-The policy shares the observation encoder and seven action definitions with the
-imitation experiment. It uses 37 features, a bias, 12 tanh units and seven scores.
-It chooses controls every eight ticks or sooner on trap warnings and gravity
-changes. Jump and dash are masked during cooldown. The control direction is
-relative to the portal. For the climbing stages it uses the starting orientation
-and learned score offsets indexed by the height of the last landing.
-
-Progress and higher landings earn reward. Death and stalling incur penalties.
-Reaching the portal earns 5000 minus elapsed ticks. On 4 and 6, practice first
-uses the actual player physics on bare platforms, then training switches to the
-full trap director. Practice results are excluded from evaluation. Evaluation
-counts first-attempt portal entries within 360 ticks on ordinary stages or
-720 on climbing stages. Use new seeds for comparisons after tuning.
-
-### First standalone benchmark
-
-The bundled checkpoints cleared **14 of 30** first attempts with all trap agents
-active. The five seeds per stage were 50000–50004 in that order. Each attempt
-started with fresh game memory. These results are individual stage attempts,
-not a campaign completion rate.
-
-| Stage | Clears | Ticks until first clear, death or timeout |
+| System | Technique | Decision |
 | --- | --- | --- |
-| 1 | 1/5 | 170, 92, 192, 167, 310 |
-| 2 | 4/5 | 276, 124, 270, 204, 218 |
-| 3 | 5/5 | 184, 192, 195, 170, 190 |
-| 4 | 0/5 | 137, 112, 152, 515, 100 |
-| 5 | 4/5 | 50, 246, 227, 228, 231 |
-| 6 | 0/5 | 140, 720, 132, 132, 132 |
+| Player predictor | Kalman filtering and gravity simulation | Where is the player likely to land? |
+| Spike agent | Thompson sampling | Which timing and range have worked against this player? |
+| Wall agent | Genetic search | Which movement and warning parameters create pressure? |
+| Moving platforms | Fuzzy logic | Should a platform carry, lure or disrupt the player? |
+| Stairs | Monte Carlo tree search | Which stair arrangement should be proposed? |
+| Trap director | Utility bids and A* reachability | Which proposals can activate together? |
 
-Stages 4 and 6 each reached the portal in bare-platform practice. The policies
-still need work on lower-tier traps and recovery during the climb. The original
-and hybrid bots remain available independently.
+### Three ways to run a bot
 
-## Experimental neural runner
+| Mode | Try it | How actions are chosen |
+| --- | --- | --- |
+| Planner | `python -m trust_issues --level 6 --bot` | Simulates movement and ranks future landings. |
+| Hybrid | `python -m trust_issues --level 2 --hybrid` | A network trained on planner demonstrations ranks moves on stages 1–3. Stages 4–6 use the planner. |
+| Standalone RL | `python -m trust_issues --level 5 --rl` | A separate policy per stage chooses from seven actions using current observations. No planner path, demonstrations or fallback. |
 
-Run these from the repo root with the game environment active. Training uses the CPU,
-the existing physics engine and temporary in-memory saves. No GPU or ML package is required.
+The standalone controller uses 37 inputs, 12 hidden units and seven action scores. Every eight ticks, or sooner when an alert changes, it chooses movement, jump or dash. Evolutionary policy search mutates the weights and rewards successful play. Training runs on CPU with the real physics and temporary saves.
+
+## Can the network beat the vault?
+
+**The target is 90 first-attempt clears out of 100 on every stage.** The frozen December 27, 2026 experiment below is a smaller diagnostic. Each controller saw seeds 90000–90009 with fresh memory and all trap agents active. The six checkpoints are separate from the bundled defaults and from ongoing local training.
+
+| Stage | Checkpoint trial | Clears | What ended the other attempts |
+| --- | ---: | ---: | --- |
+| 1 · Warm Welcome | 37 | 6/10 | 2 pits, 1 spike, 1 timeout |
+| 2 · Helpful Friends | 28 | 5/10 | 5 spikes |
+| 3 · Pinch & Bait | 28 | 8/10 | 1 spike, 1 pit |
+| 4 · Shifting Gauntlet | 32 | 0/10 | 7 pits, 3 spikes |
+| 5 · Topsy-Turvy | 9 | 9/10 | 1 spike |
+| 6 · Three-Tier Ascent | 32 | 0/10 | 7 spikes, 1 pit, 2 timeouts |
+
+[Inspect all 60 attempts](experiments/2026-12-27/results.csv) · [View the frozen weights](experiments/2026-12-27) · [Read the experiment history](docs/experiments.md)
 
 ```powershell
-$env:PYTHONPATH = "src"
-python -m trust_issues --level 1 --hybrid
-python -m trust_issues.train --evaluate-only --eval-runs 5 --eval-seed 20000
-# Retrain and replace src/trust_issues/ai/runner.json
-python -m trust_issues.train --runs 8 --epochs 40 --eval-runs 5
+# Reproduce the table, or append --levels 4 6 to isolate both climbs
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --seed 90000 --runs 10
+
+# Run one bounded training round from the bundled policies
+python -m trust_issues.league --output rl_runs/team-demo --rounds 1 --batch 8
 ```
 
-The optional hybrid uses a neural network to rank candidate moves on stages 1–3.
-It still simulates collisions before acting. A change in trap warnings invalidates
-queued moves, and the planner excludes crumbling floors from predicted landings.
-Stages 4–6 use the original planner, as does the standard `--bot` option.
-The planner has access to game state, including visible spike objects before activation.
-There is no guarantee against hazards appearing after a jump.
+### What to improve next
 
-The checkpoint learned by behavioral cloning from 501 decisions in successful
-planner runs on stages 1–3 (seeds 0–7 per stage). Its 37 input features describe
-movement, the portal, local geometry, spikes and moving or warning surfaces.
-It has 20 tanh hidden units and seven action scores. Training uses cross-entropy
-and stochastic gradient descent. The network-only evaluation holds movement for up
-to nine ticks and rechecks alerts. Training never reads or writes player progress.
+**Stage 4** tests the transition from the starting floor to the first ledge. No attempt in this sample landed a full tile above spawn. Reward stable landings and recovery after missed jumps. Track the fraction of runs that reach each tier.
 
-### First evaluation
+**Stage 6** starts toward the left. The current terrain sensor samples 240 pixels to the right and only 40 to the left. Six attempts hit a spike at x = 522 on tick 132. On seed 90002 the policy kept running through three warning observations with jump available. Test symmetric terrain sensing and direction-relative hazard distances, then retrain and measure spike deaths on fresh layouts.
 
-Each entry counts first-attempt clears within 420 ticks at 60 Hz. Each controller
-saw the same five seeds per stage (20000–20004), after development on 10000–10003.
+## Working on the project
 
-| Controller | Stage 1 | Stage 2 | Stage 3 | Total |
-| --- | --- | --- | --- | --- |
-| Original planner | 5/5 | 5/5 | 5/5 | 15/15 |
-| Network alone | 1/5 | 1/5 | 0/5 | 2/15 |
-| Planner with warning handling | 4/5 | 5/5 | 5/5 | 14/15 |
-| Hybrid | 5/5 | 5/5 | 5/5 | 15/15 |
+| Start here | What lives there |
+| --- | --- |
+| [Director](src/trust_issues/director.py) | Game loop, trap coordination, placement checks and outcomes |
+| [AI](src/trust_issues/ai) | Planner, perception, neural policies and reachability |
+| [Entities](src/trust_issues/entities) and [levels](levels) | Player physics, moving objects and six maps |
+| [Trainer](src/trust_issues/league.py) and [diagnostics](src/trust_issues/diagnose.py) | Checkpoints, validation and per-attempt measurements |
+| [Tests](tests) | Headless gameplay, controller isolation and training checks |
 
-This small sample shows no clear advantage over the original planner. Use new
-evaluation seeds for further experiments. Each output pair reports success and ticks.
+Run these checks before sharing changes. Keep local training runs in `rl_runs/`. Use separate output folders for concurrent experiments and never replace bundled weights on the strength of training scores alone.
 
-## Controls
-
-- **Move:** `A` / `D` or `Left` / `Right`
-- **Jump:** `Space` / `W` / `Up` (variable height; coyote time & jump buffer)
-- **Quick Dash:** `Shift` / `K` / `X`
-- **Retry Stage:** `R`
-- **Pause:** `Esc` / `P`
-- **Toggle AI Debug View:** `F3` / `Tab`
-- **Toggle Autonomous Bot:** `B`
-
-## Watch the agents decide
-
-Start a stage, press **F3** (or **Tab**), then select **Agents**. Press **B** for the autonomous runner. Stage 4 has multiple switchbacks and is useful for observing placement changes.
-
-- **Placement bids** show the most recent relocation proposals. Each available policy nominates one site. Holes favor familiar landing columns, spikes cover predicted landings, and walls respond to fast approaches. The director checks clearance and A* reachability before placing the winning trap.
-- **Activation bids** show the latest eligible strategies and scores. Higher utility is preferred. Scores combine the current situation and recent outcomes, and are not probabilities. Green highlights the selected proposal. A held round means the gate blocked an action or placement is pending.
-- **Team activity** shows the latest six decisions in simulation seconds. Agents can respond to a different agent in the same group within 1.25 seconds and 65–270 pixels. An assist must be linked to a specific activation to earn credit.
-- **Stage memory** combines bot and human play on that stage. Jump, dash and landing counts, landing columns, and separate policy statistics persist at death or completion. Older saves start with empty team statistics. Temporary requests reset on respawn.
-
-The activation auction gives at least 200 ms of warning and allows at most two winning bids per 650 ms. Decoys add 100 ms. Scripted switches, automatic pressure floors, permanent spikes, platform motion and stairs have independent rules. A* checks a layout approximation, not every possible timing or player's reaction. Recent hits give two points and linked assists give one. Wall and pit attribution use proximity estimates. This is a utility-based team with a shared message board and a central referee. No neural training is required.
-
-## Adaptive AI Architecture
-
-- **Bot Player (bounded best-first search):** Press `B` to let the bot play the current stage. It tests up to 1.5 seconds of movement using the explorer's physics, scores landings along the route, and follows the live exit. It treats visible spikes as hazards and moving surfaces as stationary during each forecast, so it can still miss a landing and retry. Press `B` again to take over.
-- **Trajectory Prediction (`PlayerPredictor`):** Kalman-filtered position/velocity estimator projecting a 20-step 30 Hz physics jump arc and landing reticle.
-- **Spike Traps (`AdaptiveAIBrain` — Thompson Sampling):** Beta-posterior multi-armed bandit selecting timing/range arms across attempts.
-- **Manipulator Walls (`AdaptiveAIBrain` — Genetic Algorithm):** Evolves wall range, telegraph scale, combo weight, and lead time genomes with elitism, crossover, and mutation.
-- **Moving Platforms (`AdaptiveAIBrain` — Fuzzy Logic):** Smoothly shifts between `PATROL`, `CARRY`, `LURE-DRIFT`, and `DISRUPT-SLIDE` using Kalman landing proximity.
-- **Stair Manipulators (`AdaptiveAIBrain` — MCTS):** UCB1 rollouts evaluating discrete stair layouts in real time.
-- **Fairness Gate (LevelSolvabilityChecker):** A* checks jump-arc reachability for proposed layouts and stair changes.
-
-## Project Layout
-
-- `src/trust_issues/` — Core game package (`ai/`, `entities/`, `ui/`, `director.py`, `game_state.py`, `app.py`)
-- `levels/` — JSON stage definitions for Stages 1–6 (`level_1.json`–`level_6.json`)
-- `assets/` — Sprites, backgrounds, TrueType fonts, and audio SFX/BGM
-- `tests/` — Pytest unit and headless integration tests
-
-## Resumable standalone RL training
-
-Run from an environment with the game installed or with `PYTHONPATH=src`.
-
-```sh
-python -m trust_issues.league --until-target --batch 8
+```powershell
+python -m ruff check src tests
+python -m pytest -q
+python -m trust_issues --headless --level 4 --rl --ticks 180
 ```
 
-This CPU job can run indefinitely. Stop with Ctrl+C and repeat the command to resume.
-For a bounded experiment replace `--until-target` with `--rounds 1`. Use one writer per
-output folder. The default folder is `rl_runs/search`. Its stage files store the current
-weights and scores. The bundled models remain unchanged.
+## Rights and permissions
 
-Each stage starts with its own network. Candidates compete on the same ten training
-layouts with first-attempt clears ranked ahead of reward. The trainer tries previous
-failures first and stops evaluating a candidate when even winning every remaining
-episode cannot match the incumbent. It reuses a seeded episode only if every action
-matches. This requires deterministic physics and trap decisions. The layout checker
-still enforces reachability for traps. The network receives no path or planner actions.
-
-At nine clears, the candidate gets 20 fresh validation layouts. A score below 18
-triggers a new training set. When all six qualify, the trainer tests each on the
-same 100 fresh seeds without replay. Every stage needs at least 90 wins. Failed
-stages resume training and the next test uses new seeds. See `progress.json` for
-validation results, the last complete test and the completion flag. These rates
-measure trap variation on the six existing maps, not transfer to new maps.
+© 2026 the respective Trust Issues contributors. **All rights reserved.** Request written permission before reuse. See [LICENSE](LICENSE) for the full notice. Third-party materials retain their own terms, including the [bundled font license](assets/fonts/OFL.txt).

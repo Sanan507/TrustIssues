@@ -132,3 +132,26 @@ def test_training_resumes_failed_stage_after_full_test(tmp_path, monkeypatch):
     league.main()
     assert all(level == 6 for level, _ in calls[before:])
     assert len(calls) > before
+
+
+def test_diagnostics_match_original_rollout():
+    weights = RLPolicy.load(3).weights
+    audit = {}
+    result = rollout(3, 50000, weights, training=False, audit=audit)
+    assert result == rollout(3, 50000, weights, training=False)
+    assert audit["outcome"] == "clear"
+    assert "end_x" in audit and "end_y" in audit
+
+
+def test_diagnostics_reject_overlapping_seeds(tmp_path, monkeypatch):
+    import sys
+
+    from trust_issues.diagnose import main
+
+    save(tmp_path / "stage4.json", 4, 1, 100, initial(random.Random(1)))
+    monkeypatch.setattr(
+        sys, "argv", ["diagnose", "--directory", str(tmp_path), "--seed", "109", "--levels", "4"]
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
