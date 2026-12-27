@@ -161,8 +161,28 @@ python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 6 --
 
 The original sensor looked 240 pixels right and 40 left. Stage 6 starts toward the left. The expanded controller reads **240 pixels in each direction** and tracks spikes on both sides. A 32-unit layer and a 16-unit layer adjust the original network’s action scores. On stages 4 and 6, height earns points only after three consecutive supported ticks.
 
+<details open>
+<summary>Fine-tune the existing bot with PPO</summary>
+
+The actor starts with the trained stage weights. A new critic learns to estimate future reward. Each update uses fresh game attempts, and evaluation always runs the standalone controller without a planner.
+
+```powershell
+# From the bundled weights, or add --warm-start rl_runs/vision for local checkpoints
+python -m trust_issues.ppo --output rl_runs/ppo --until-target
+```
+
+Stop with Ctrl+C and repeat the command to resume. Use a new output directory for a different starting model. To watch a saved stage while training, run the following in another terminal.
+
+```powershell
+python -m trust_issues --rl --rl-dir rl_runs/ppo --level 4
+```
+
+[How PPO learns and how to read the results](docs/experiments.md#ppo-fine-tuning)
+
+</details>
+
 <details>
-<summary>Run one short experiment</summary>
+<summary>Run one short evolutionary experiment</summary>
 
 ```powershell
 python -m trust_issues.league --expanded --output rl_runs/demo --rounds 1 --batch 4
@@ -174,7 +194,7 @@ Training runs on CPU and keeps the bundled models unchanged. The game generates 
 </details>
 
 <details>
-<summary>Train until each stage clears 90 of 100 fresh attempts</summary>
+<summary>Run evolutionary search until each stage clears 90 of 100 fresh attempts</summary>
 
 ```powershell
 python -m trust_issues.league --expanded --output rl_runs/vision --until-target --batch 4

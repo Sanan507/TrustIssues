@@ -56,9 +56,13 @@ def expand(weights, rng):
     return [*weights[:2], memory, matrix(32, INPUTS + 1), matrix(16, 33), [[0.0] * 17 for _ in range(7)]]
 
 
-def correction(weights, features):
+def embedding(weights, features):
     if len(features) != INPUTS + 1:
         raise ValueError("Invalid expanded observation width")
     _, middle = forward(weights[3:5], features)
-    state = [math.tanh(value) for value in middle] + [1.0]
+    return [math.tanh(value) for value in middle] + [1.0]
+
+
+def correction(weights, features):
+    state = embedding(weights, features)
     return [sum(map(operator.mul, row, state)) for row in weights[5]]

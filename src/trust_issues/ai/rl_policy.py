@@ -70,7 +70,7 @@ class RLPolicy:
         self.left -= 1
         return dict(move=self.move, jump_pressed=jump, jump_released=False, dash_pressed=dash)
 
-    def decide(self, features, landing, jump_blocked, dash_blocked):
+    def scores(self, features, landing, jump_blocked, dash_blocked):
         _, logits = forward(self.weights, features)
         if len(self.weights) >= 3 and self.weights[2]:
             bias = self.weights[2][landing]
@@ -82,4 +82,8 @@ class RLPolicy:
             logits[3:5] = [-float("inf")] * 2
         if dash_blocked:
             logits[5:7] = [-float("inf")] * 2
+        return logits
+
+    def decide(self, features, landing, jump_blocked, dash_blocked):
+        logits = self.scores(features, landing, jump_blocked, dash_blocked)
         return max(range(len(logits)), key=logits.__getitem__)

@@ -30,7 +30,8 @@ def main():
             parser.error(f"Wrong level in {path}")
         if "epoch" in record and args.seed < 1_070_000 and args.seed + args.runs > 1_010_000:
             parser.error("Choose seeds outside the expanded training pool")
-        if args.seed < record["seed"] + 10 and args.seed + args.runs > record["seed"]:
+        pool = 10000 if record.get("algorithm") == "ppo" else 10
+        if args.seed < record["seed"] + pool and args.seed + args.runs > record["seed"]:
             parser.error(f"Choose seeds outside the current training batch for stage {level}")
         records[level] = record
 

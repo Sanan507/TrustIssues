@@ -2,6 +2,22 @@
 
 [Back to the game](../README.md)
 
+## PPO fine-tuning
+
+```powershell
+python -m trust_issues.ppo --warm-start rl_runs/vision --output rl_runs/ppo --until-target
+```
+
+The source needs six standalone stage files. Omit the source argument to use bundled weights. The laptop run started from a frozen local snapshot in `rl_runs/ppo_source`. Use a fresh output folder per experiment and a single writer per folder. For a bounded run replace `--until-target` with `--rounds 1`. Checkpoints include the critic and both Adam optimizers. On resume the saved stage weights take precedence over the source.
+
+**Actor.** The original and expanded hidden layers stay frozen. PPO updates both action readouts and, on the climbs, the landing-height offsets. The critic is a separate linear prediction over the same hidden activations and height indicators. It starts at zero. The trainer samples legal actions at temperature 0.5. Normal gameplay and tests choose the highest available score.
+
+**One update.** Eight new episodes supply the old action probabilities, rewards and values. A decision lasts up to eight ticks, with earlier interrupts for alerts. Each tick costs 0.001. New maximum progress earns its increase divided by 600, using supported landing progress on stages 4 and 6 and horizontal distance elsewhere. A clear earns 8, death or timeout costs 1. GAE uses gamma 0.99 and lambda 0.95 per decision. PPO-Clip uses normalized advantages, a 0.2 clip range and four shuffled epochs of up to 64 decisions per minibatch. The actor and critic use Adam with rates 0.0005 and 0.003, respectively. Gradients are calculated directly in Python.
+
+**Measuring success.** Stages 4 and 6 start training immediately. The other four first test their starting policies. Each stage trains on its own 10,000-seed cycle beginning at 3,000,000 plus 10,000 times its level number. Validation starts at 4,000,000 and uses new seeds every time. Every five updates, 18 clears in 20 validation attempts qualify a stage to wait for the joint test. All six must clear at least 90 of the same 100 new layouts per stage in that test. Failed stages resume training. The process can run indefinitely.
+
+Check `progress.json` for validation and joint test results. The `sampled` log lines describe exploratory training only. The `best` folder keeps the highest validation count seen per stage. Comparing different small validation samples can be noisy. Keep a separate set of seeds for independent comparisons.
+
 ## Expanded controller
 
 ```powershell

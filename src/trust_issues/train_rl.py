@@ -176,7 +176,8 @@ def train(level, trials, seed, directory):
 
 def evaluate(level, directory, seed, runs):
     record = json.loads((directory / f"stage{level}.json").read_text())
-    if seed < record["seed"] + 8 and seed + runs > record["seed"]:
+    pool = 10000 if record.get("algorithm") == "ppo" else 8
+    if seed < record["seed"] + pool and seed + runs > record["seed"]:
         raise ValueError("Choose evaluation seeds outside the training set.")
     wins = 0
     for layout in range(seed, seed + runs):
