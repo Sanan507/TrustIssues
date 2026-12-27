@@ -34,6 +34,7 @@ from .stage_themes import (
     get_stage_theme,
     render_antigravity_cues,
 )
+from .vault_stone import draw_arena
 
 try:
     from .particles import ParticleSystem
@@ -3601,18 +3602,10 @@ class TrapDirector:
             surf = pygame.Surface((VIEWPORT_W, VIEWPORT_H))
             if not self.assets.headless and pygame.display.get_surface() is not None:
                 surf = surf.convert()
-            bg = self.assets.get_scaled("backgrounds/arena_bg.png", VIEWPORT_W, VIEWPORT_H)
-            graded_bg = apply_stage_theme_to_bg(bg, self.theme)
-            surf.blit(graded_bg, (0, 0))
-            base_tile = self.assets.get_scaled("sprites/tile_block.png", 40, 40)
-            tile_surf = self.assets.tint_surface(base_tile, self.theme.tile_tint)
-            accent_rgb = self.theme.tile_accent_rgb
-            for c, r in self._live_solid_cells:
-                tx = c * 40
-                ty = r * 40
-                surf.blit(tile_surf, (tx, ty))
-                if (c, r - 1) not in self._live_solid_cells:
-                    pygame.draw.line(surf, accent_rgb, (tx + 1, ty + 1), (tx + 38, ty + 1), 2)
+            bg = self.assets.get_scaled("backgrounds/clockwork_vault.png", VIEWPORT_W, VIEWPORT_H)
+            # The painted plate already carries the first hall's warm light.
+            surf.blit(bg if self.theme.level_number == 1 else apply_stage_theme_to_bg(bg, self.theme), (0, 0))
+            draw_arena(surf, self.assets, self._live_solid_cells)
             self._baked_arena_surf = surf
             self._baked_arena_dirty = False
         return self._baked_arena_surf
@@ -3630,12 +3623,7 @@ class TrapDirector:
         target.blit(self._get_baked_arena(), (0, 0))
 
         for fl in self.floors:
-            fl.render(
-                target,
-                self.assets,
-                tile_tint=self.theme.tile_tint,
-                accent_rgb=self.theme.tile_accent_rgb,
-            )
+            fl.render(target, self.assets)
         for wl in self.walls:
             wl.render(target, self.assets)
         for pl in self.platforms:
