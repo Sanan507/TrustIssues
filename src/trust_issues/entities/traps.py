@@ -18,6 +18,7 @@ from ..math_utils import (
     ease_out_quad,
     lerpf,
 )
+from ..vault_stone import SHEET, draw_block
 
 if TYPE_CHECKING:
     from ..assets import AssetManager
@@ -176,49 +177,31 @@ class TrapFloor:
                 self._visual_offset = Vec2(0.0, 0.0)
                 self._modulate = (255, 255, 255, 255)
 
-    def render(
-        self,
-        surface: pygame.Surface,
-        assets: AssetManager,
-        tile_tint: tuple[int, int, int, int] = (255, 255, 255, 255),
-        accent_rgb: tuple[int, int, int] | None = None,
-    ) -> None:
+    def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible or self._modulate[3] <= 2:
             return
-        tile = assets.get_scaled("sprites/tile_block.png", 40, 40)
-        combined_tint = (
-            (tile_tint[0] * self._modulate[0]) // 255,
-            (tile_tint[1] * self._modulate[1]) // 255,
-            (tile_tint[2] * self._modulate[2]) // 255,
-            (tile_tint[3] * self._modulate[3]) // 255,
-        )
-        if combined_tint != (255, 255, 255, 255):
-            tile = assets.tint_surface(tile, combined_tint)
-        w = float(max(1, self.width_tiles)) * 40.0
-        for r in range(max(1, self.depth_tiles)):
-            for c in range(max(1, self.width_tiles)):
-                x = self.position.x + float(c) * 40.0 - w * 0.5 + self._visual_offset.x
-                y = self.position.y - 20.0 + float(r) * 40.0 + self._visual_offset.y
-                ix = int(round(x))
-                iy = int(round(y))
-                surface.blit(tile, (ix, iy))
-                if r == 0 and accent_rgb is not None and self.state in ("SOLID", "TELEGRAPH"):
-                    pygame.draw.line(surface, accent_rgb, (ix + 1, iy + 1), (ix + 38, iy + 1), 2)
-                if self.state == "TELEGRAPH":
-                    # Non-color shape cue: fracture crack polyline + downward warning chevron
-                    crack = [
-                        (ix + 6, iy + 8),
-                        (ix + 16, iy + 18),
-                        (ix + 13, iy + 25),
-                        (ix + 25, iy + 32),
-                        (ix + 34, iy + 22),
-                    ]
-                    pygame.draw.lines(surface, (28, 16, 14), False, crack, 3)
-                    pygame.draw.lines(surface, (255, 224, 152), False, crack, 1)
-                    if r == 0:
-                        chev = [(ix + 14, iy + 7), (ix + 20, iy + 14), (ix + 26, iy + 7)]
-                        pygame.draw.lines(surface, (28, 16, 14), False, chev, 4)
-                        pygame.draw.lines(surface, (255, 236, 178), False, chev, 2)
+        left = round(self.position.x - self.width_tiles * 20 + self._visual_offset.x)
+        top = round(self.position.y - 20 + self._visual_offset.y)
+        draw_block(surface, assets, (left, top), self.width_tiles, self.depth_tiles, self._modulate)
+        if self.state != "TELEGRAPH":
+            return
+        for r in range(self.depth_tiles):
+            for c in range(self.width_tiles):
+                ix, iy = left + c * 40, top + r * 40
+                # Non-color shape cue: fracture crack polyline + downward warning chevron
+                crack = [
+                    (ix + 6, iy + 8),
+                    (ix + 16, iy + 18),
+                    (ix + 13, iy + 25),
+                    (ix + 25, iy + 32),
+                    (ix + 34, iy + 22),
+                ]
+                pygame.draw.lines(surface, (28, 16, 14), False, crack, 3)
+                pygame.draw.lines(surface, (255, 224, 152), False, crack, 1)
+                if r == 0:
+                    chev = [(ix + 14, iy + 7), (ix + 20, iy + 14), (ix + 26, iy + 7)]
+                    pygame.draw.lines(surface, (28, 16, 14), False, chev, 4)
+                    pygame.draw.lines(surface, (255, 236, 178), False, chev, 2)
 
 
 class TrapSpike:
@@ -581,16 +564,12 @@ class TrapWall:
     def render(self, surface: pygame.Surface, assets: AssetManager) -> None:
         if not self.visible:
             return
-        tile = assets.get_scaled("sprites/tile_block.png", 40, 40)
-        if self._modulate != (255, 255, 255, 255):
-            tile = assets.tint_surface(tile, self._modulate)
-        w = float(max(1, self.width_tiles)) * 40.0
-        h = float(max(1, self.height_tiles)) * 40.0
-        for r in range(max(1, self.height_tiles)):
-            for c in range(max(1, self.width_tiles)):
-                x = self.position.x + float(c) * 40.0 - w * 0.5 + self._visual_offset.x
-                y = self.position.y + float(r) * 40.0 - h * 0.5 + self._visual_offset.y
-                surface.blit(tile, (int(round(x)), int(round(y))))
+        left = round(self.position.x - self.width_tiles * 20 + self._visual_offset.x)
+        top = round(self.position.y - self.height_tiles * 20 + self._visual_offset.y)
+        draw_block(
+            surface, assets, (left, top), self.width_tiles, self.height_tiles, self._modulate,
+            descending=self.move_offset.y > 0,
+        )
 
 
 class TrapPlatform:
@@ -698,7 +677,7 @@ class TrapPlatform:
             return
         w = float(max(2, self.width_tiles)) * 40.0
         h = 22
-        tile = assets.get_scaled("sprites/tile_block.png", 40, h)
+        tile = assets.get_scaled(SHEET, 160, h * 4).subsurface((0, h, 40, h))
         base_tint = (194, 224, 245, 255)
         if self._rewind_timer > 0.0:
             base_tint = (166, 235, 255, 255)
@@ -924,7 +903,7 @@ class TrapStairs:
             return
         sw = int(self.STEP_SIZE.x)
         sh = int(self.STEP_SIZE.y)
-        base_tile = assets.get_scaled("sprites/tile_block.png", sw, sh)
+        base_tile = assets.get_scaled(SHEET, sw * 4, sh * 4).subsurface((0, sh, sw, sh))
         pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() * 0.014) if pygame.get_init() else 0.7
 
         for i in range(3):
