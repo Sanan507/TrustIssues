@@ -1,6 +1,129 @@
 # Controller experiments and reproduction notes
 
+[Back to the game](../README.md)
+
+## Reverse curriculum
+
+Run from a stopped full-network PPO experiment. The first launch copies the actor, critic, Adam moments, trial counters, best checkpoints, validation seed cursor and qualified stages into a separate folder. Keep one writer per folder. Repeat the command to resume. Use `--rounds 1` instead of `--until-target` for a bounded round.
+
+```powershell
+python -m trust_issues.ppo --curriculum --warm-start rl_runs/full_ppo --output rl_runs/curriculum --until-target
+```
+
+### Reading a lesson
+
+Only stages 4 and 6 use training-only starting positions. Their maps mirror one another. The agent receives the usual observations and tries to reach the real portal. It gets no route, target waypoint, demonstration or planner action. An obstructed starting band falls back to the original spawn. All traps stay enabled.
+
+| Lesson | Starting region |
+| --- | --- |
+| 0 and 1 | Exit platform, first near the portal and then farther away |
+| 2 | Across the upper gap |
+| 3 | Raised side ledge |
+| 4 and 5 | Two sides of the middle gap |
+| 6 and 7 | Lower climbing ledges |
+| 8 | Ground floor near the first climb |
+| 9 | Original spawn |
+
+In a default batch, five attempts practise the current lesson, two revisit earlier lessons and one starts at the original spawn. Lesson 0 uses seven focused attempts because it has no earlier lesson. At lesson 9 the focused attempts also start from spawn.
+
+After at least 15 focused attempts, each stage advances at 70% clears or higher and steps back below 20%. Reviews and blocked starts do not count toward this decision.
+
+Lesson 4 adds an intermediate step. Below 20%, practice moves closer to the ledge on the same platform. Look for `approach short` in the log. Clearing 70% there unlocks another try from the normal distance. Only the normal approach can unlock lesson 5. Below 20% on the short approach, the agent reviews lesson 3 with its current weights and optimizer intact.
+
+The trainer saves the model that earned each promotion. Other demotions restore a saved checkpoint when available and discard the batch collected under the replaced policy. If lesson 3 itself regresses, the trainer prefers the last model that passed it.
+
+After two consecutive full-stage scores below the historical best, the trainer runs the saved model on the same 20 layouts as the current one. It restores the saved weights, critic and optimizer only if the saved model clears more layouts. Episode counters keep advancing.
+
+### Measuring transfer
+
+The log records sampled lesson outcomes separately from full validation. For example, `lesson 0/9 focus 5/7 original 0/1 next 0` means five near-exit successes, one failed original attempt and no promotion yet. Validation uses fresh, unmodified full levels every five updates. A stage qualifies at 18/20. The final test requires at least 90/100 on every stage. Qualification carries forward from the source run, but the joint test always checks all six again.
+
+```powershell
+python -m trust_issues --rl --rl-dir rl_runs/curriculum --level 6
+```
+
+## PPO fine-tuning
+
+### Full network
+
+Install the optional training dependencies with `python -m pip install -e ".[training]"`. The game can play exported policies without PyTorch. For a bounded trial run:
+
+```powershell
+python -m trust_issues.ppo --full-network --rounds 1 --output rl_runs/full-demo
+```
+
+For continuous training from the best saved readout-only checkpoints:
+
+```powershell
+python -m trust_issues.ppo --full-network --warm-start rl_runs/ppo/best --output rl_runs/full_ppo --until-target
+```
+
+The laptop run uses an immutable copy of the starting models in `rl_runs/full_source`. Each policy keeps its original action scores, landing offsets and available critic weights. Adam starts fresh for the enlarged parameter set. The full trainer saves its optimizer moments as numeric JSON and restores them on resume. Use a different folder for each mode.
+
+The game samples actions with the same standalone policy as before. During updates PyTorch recomputes activations from the raw observation, landing height and action mask. Gradients reach both hidden branches, action outputs, climbing offsets where present and the critic. Adam rates are 0.0003 for the policy and 0.003 for the value readout. The loss includes smooth L1 value loss weighted by 0.1 and an entropy bonus weighted by 0.005. Global gradient norm is capped at 0.5.
+
+All six policies train before their first 20-attempt validation. Further validation runs every five updates for each unfinished stage. Training seed ranges start at 5,000,000 plus 10,000 times the level number. Validation and final tests use fresh ranges starting at 6,000,000. The 18/20 qualification and 90/100 per-stage joint test are unchanged. The log reports seconds per batch and validation. These describe throughput, not a guarantee of eventual success.
+
+### Readout-only baseline
+
+```powershell
+python -m trust_issues.ppo --warm-start rl_runs/vision --output rl_runs/ppo --until-target
+```
+
+The source needs six standalone stage files. Omit the source argument to use bundled weights. The laptop run started from a frozen local snapshot in `rl_runs/ppo_source`. Use a fresh output folder per experiment and a single writer per folder. For a bounded run replace `--until-target` with `--rounds 1`. Checkpoints include the critic and both Adam optimizers. On resume the saved stage weights take precedence over the source.
+
+**Actor.** The original and expanded hidden layers stay frozen. PPO updates both action readouts and, on the climbs, the landing-height offsets. The critic is a separate linear prediction over the same hidden activations and height indicators. It starts at zero. The trainer samples legal actions at temperature 0.5. Normal gameplay and tests choose the highest available score.
+
+**One update.** Eight new episodes supply the old action probabilities, rewards and values. A decision lasts up to eight ticks, with earlier interrupts for alerts. Each tick costs 0.001. New maximum progress earns its increase divided by 600, using supported landing progress on stages 4 and 6 and horizontal distance elsewhere. A clear earns 8, death or timeout costs 1. GAE uses gamma 0.99 and lambda 0.95 per decision. PPO-Clip uses normalized advantages, a 0.2 clip range and four shuffled epochs of up to 64 decisions per minibatch. The actor and critic use Adam with rates 0.0005 and 0.003, respectively. Gradients are calculated directly in Python.
+
+**Measuring success.** Stages 4 and 6 start training immediately. The other four first test their starting policies. Each stage trains on its own 10,000-seed cycle beginning at 3,000,000 plus 10,000 times its level number. Validation starts at 4,000,000 and uses new seeds every time. Every five updates, 18 clears in 20 validation attempts qualify a stage to wait for the joint test. All six must clear at least 90 of the same 100 new layouts per stage in that test. Failed stages resume training. The process can run indefinitely.
+
+Check `progress.json` for validation and joint test results. The `sampled` log lines describe exploratory training only. The `best` folder keeps the highest validation count seen per stage. Comparing different small validation samples can be noisy. Keep a separate set of seeds for independent comparisons.
+
+## Expanded controller
+
+```powershell
+python -m trust_issues.league --expanded --output rl_runs/vision --batch 4 --until-target
+```
+
+Start from the bundled policies or append `--warm-start rl_runs/search` to start from another standalone run. The laptop run uses `rl_runs/prevision`, a frozen copy of the earlier local trainer. That starting point differs from the bundled weights. Restart with the same arguments to resume. Keep one writer per directory. For a bounded run replace `--until-target` with `--rounds 1`.
+
+### What the model sees
+
+The original 12-unit policy keeps its inputs and weights. A new network with 32 and 16 tanh units adds seven corrections to its action scores. Initial output weights are zero so the first decisions match the parent. Mutations adjust the new layers and climbing offsets. The jump and dash masks still apply.
+
+| Signals | Count | What they measure |
+| --- | ---: | --- |
+| Player and goal | 8 | Relative portal position, motion, gravity, contact and timers |
+| Solid geometry | 44 | Eleven columns from −240 to +240 pixels at four heights |
+| Nearest alerts | 8 | Spike and moving or unstable surface in the action coordinate frame |
+| Spikes on either side | 6 | Presence, edge proximity and active state for each side |
+| Heading | 1 | Sign of the controller’s forward axis |
+
+Stages 4 and 6 keep a fixed forward axis from spawn toward the exit. Both sides remain visible when the player doubles back. The network receives no future trap schedules.
+
+### What earns points
+
+On stages 4 and 6, three consecutive grounded ticks in the same 40-pixel height band establish a landing. One band earns 340 points. Horizontal movement away from the first supported position in a band earns at most 300. Only the best score counts. Repeated jumps cannot accumulate points. Failed runs are capped at 4,000 before penalties. Portal entry earns 5,000 minus the tick index. Clear count outranks reward.
+
+### Where the data comes from
+
+The CPU generates episodes on demand. Each stage has 625 batches of 16 seeds plus four retained practice seeds, prioritizing previous clears. The pool contains 60,000 stage/seed pairs. This measures capacity, not completed episodes or distinct maps. At a batch boundary after 24 candidates, or after failed validation, the trainer rotates the 16 seeds.
+
+Training uses 20 layouts per batch. A candidate with at least 18 clears qualifies for 20 fresh validation attempts. Validation starts at seed 2,000,000. All six must validate at 18/20 before the joint test of 100 fresh attempts per stage. Each needs 90 clears. Failed stages resume search. See `progress.json` for results. The search can run indefinitely.
+
+### Inspect a saved model
+
+Wait until the requested stage files exist. Use separate seeds for diagnostics and change them after tuning.
+
+```powershell
+python -m trust_issues.diagnose --directory rl_runs/vision --levels 4 6 --seed 700000 --runs 20
+python -m trust_issues --level 6 --rl --rl-dir rl_runs/vision
+```
+
 ## Standalone reinforcement learning
+
+The remaining experiments predate the expanded controller.
 
 Use `--rl` to play with a stage-specific neural policy. This mode constructs no
 BotPlayer or MotionPlanner. The trap director still checks layout solvability for

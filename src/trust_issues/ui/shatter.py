@@ -62,6 +62,10 @@ class ShatterTransition:
         """True while opaque shatter background/shards cover the entire viewport."""
         return self.active and self._phase in ("burst", "glue")
 
+    @property
+    def burst_progress(self) -> float:
+        return self._t if self._phase == "burst" else 1.0
+
     def _ensure_half_canvas(self) -> pygame.Surface:
         if self._half_canvas is None:
             self._half_canvas = pygame.Surface((self.HALF_W, self.HALF_H))
@@ -362,14 +366,20 @@ class PortalZoomTransition:
             scaled.set_alpha(alpha)
         surface.blit(scaled, (0, 0))
 
-    def render(self, surface: pygame.Surface) -> None:
+    def render(
+        self, surface: pygame.Surface, exit_fx: Callable[[pygame.Surface, float], None] | None = None
+    ) -> None:
         if not self.active:
             return
 
         if self._mode == "zoom_in" and self._src_surf is not None:
             ease = self._t * self._t * self._t
             scale = lerpf(1.0, 3.8, ease)
-            self._draw_zoomed(surface, self._src_surf, scale, ease)
+            source = self._src_surf
+            if exit_fx:
+                source = source.copy()
+                exit_fx(source, self._t * self._dur)
+            self._draw_zoomed(surface, source, scale, ease)
             # soft portal glow fade into clear screen
             flash_a = int(clamp(ease * 235.0, 0.0, 255.0))
             if flash_a > 2:
