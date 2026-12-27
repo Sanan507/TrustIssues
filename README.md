@@ -34,6 +34,48 @@ python -m pytest -v
 python -m ruff check src tests
 ```
 
+## Experimental neural runner
+
+Run these from the repo root with the game environment active. Training uses the CPU,
+the existing physics engine and temporary in-memory saves. No GPU or ML package is required.
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m trust_issues --level 1 --hybrid
+python -m trust_issues.train --evaluate-only --eval-runs 5 --eval-seed 20000
+# Retrain and replace src/trust_issues/ai/runner.json
+python -m trust_issues.train --runs 8 --epochs 40 --eval-runs 5
+```
+
+The optional hybrid uses a neural network to rank candidate moves on stages 1–3.
+It still simulates collisions before acting. A change in trap warnings invalidates
+queued moves, and the planner excludes crumbling floors from predicted landings.
+Stages 4–6 use the original planner, as does the standard `--bot` option.
+The planner has access to game state, including visible spike objects before activation.
+There is no guarantee against hazards appearing after a jump.
+
+The checkpoint learned by behavioral cloning from 501 decisions in successful
+planner runs on stages 1–3 (seeds 0–7 per stage). Its 37 input features describe
+movement, the portal, local geometry, spikes and moving or warning surfaces.
+It has 20 tanh hidden units and seven action scores. Training uses cross-entropy
+and stochastic gradient descent. The network-only evaluation holds movement for up
+to nine ticks and rechecks alerts. Training never reads or writes player progress.
+
+### First evaluation
+
+Each entry counts first-attempt clears within 420 ticks at 60 Hz. Each controller
+saw the same five seeds per stage (20000–20004), after development on 10000–10003.
+
+| Controller | Stage 1 | Stage 2 | Stage 3 | Total |
+| --- | --- | --- | --- | --- |
+| Original planner | 5/5 | 5/5 | 5/5 | 15/15 |
+| Network alone | 1/5 | 1/5 | 0/5 | 2/15 |
+| Planner with warning handling | 4/5 | 5/5 | 5/5 | 14/15 |
+| Hybrid | 5/5 | 5/5 | 5/5 | 15/15 |
+
+This small sample shows no clear advantage over the original planner. Use new
+evaluation seeds for further experiments. Each output pair reports success and ticks.
+
 ## Controls
 
 - **Move:** `A` / `D` or `Left` / `Right`
