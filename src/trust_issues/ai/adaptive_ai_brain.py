@@ -12,6 +12,7 @@ import random
 from typing import Any
 
 from ..math_utils import Vec2, clamp, clampi, signf
+from .opponent import clean_opponent
 from .player_predictor import PlayerPredictor
 from .trap_team import clean_team
 
@@ -588,6 +589,7 @@ def sanitize_ai_memory(raw: Any) -> dict[str, dict[str, Any]]:
             "wall_fitness_history": history,
             "total_attempts": _safe_int(entry.get("total_attempts"), 0, 0, 1_000_000),
             "team": clean_team(entry.get("team")),
+            **({"opponent": clean_opponent(entry["opponent"])} if "opponent" in entry else {}),
             "recent_plans": _sanitize_recent_plans(entry.get("recent_plans")),
         }
 

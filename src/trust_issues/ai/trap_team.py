@@ -8,6 +8,7 @@ from typing import Any
 
 from ..config import COLS, TILE_SIZE
 from ..math_utils import Vec2
+from .opponent import Opponent
 
 KINDS = ("hole", "spike", "wall")
 TACTICS = ("direct", "bait", "assist")
@@ -91,7 +92,9 @@ class Policy:
     def evaluate(self, trap: Any, obs: Observation) -> tuple[float, str] | None:
         raise NotImplementedError
 
-    def propose(self, traps: list[Any], obs: Observation, signal: Signal | None) -> Bid | None:
+    def propose(
+        self, traps: list[Any], obs: Observation, signal: Signal | None, opponent: Opponent | None = None
+    ) -> Bid | None:
         options = []
         for trap in traps:
             if not trap.visible or trap.role == "button" or trap.state != self.ready:
@@ -119,6 +122,8 @@ class Policy:
                 tactic = "direct"
             # Smoothed utility from recent outcomes. One assist is worth half a direct hit.
             utility = min(1.0, 0.78 * score + 0.22 * self.learned(tactic))
+            if opponent:
+                utility = min(1.0, utility + opponent.bonus(self.kind, tactic, partner, obs, trap.position))
             options.append(Bid(self.kind, trap, tactic, utility, reason, partner))
         return max(options, key=lambda b: b.utility, default=None)
 
@@ -201,6 +206,7 @@ class TrapTeam:
 
     def begin_attempt(self, memory: dict[str, Any]) -> None:
         self.memory = memory
+        self.opponent: Opponent | None = None
         self.policies = [HolePolicy(memory), SpikePolicy(memory), WallPolicy(memory)]
         self.next_vote = 0.0
         self.recent: deque[Signal] = deque(maxlen=2)
@@ -252,7 +258,7 @@ class TrapTeam:
             return None
         self.next_vote = now + 0.05
         last = self.recent[-1] if self.recent else None
-        proposals = [p.propose(traps[p.kind], obs[p.kind], last) for p in self.policies]
+        proposals = [p.propose(traps[p.kind], obs[p.kind], last, self.opponent) for p in self.policies]
         bids = [b for b in proposals if b is not None]
         if not bids:
             return None
@@ -278,6 +284,8 @@ class TrapTeam:
 
     def commit(self, now: float, bid: Bid) -> None:
         signal = Signal(bid.kind, bid.trap.group_id, bid.trap.position, now, bid.tactic)
+        if self.opponent:
+            self.opponent.warning(bid.kind, now)
         self.recent.append(signal)
         self.actions.append((signal, bid.trap, bid.partner))
         self.next_vote = now + 0.23
@@ -288,8 +296,9 @@ class TrapTeam:
             stats[:] = [v // 2 for v in stats]
         stats[0] += 1
 
-    def finish(self, now: float, source: Any = None) -> None:
+    def finish(self, now: float, source: Any = None) -> bool:
         """Credit only a recent matching activation and its explicit teammate."""
+        credited = False
         for signal, trap, partner in reversed(self.actions):
             if now - signal.time > 3.0:
                 break
@@ -297,6 +306,7 @@ class TrapTeam:
                 continue
             if getattr(trap, "home_position", trap.position) != signal.position:
                 continue
+            credited = True
             self.memory[signal.sender][signal.tactic][1] += 2
             self.events.append((now, signal.sender, "Direct hit"))
             if partner:
@@ -304,6 +314,7 @@ class TrapTeam:
                 self.events.append((now, partner.sender, "Assist credited"))
             break
         self.actions.clear()
+        return credited
 
     def snapshot(self) -> dict[str, Any]:
         return {

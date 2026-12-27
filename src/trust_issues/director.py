@@ -11,6 +11,7 @@ import pygame
 
 from .ai import AdaptiveAIBrain, BotPlayer, LevelSolvabilityChecker, PlayerPredictor
 from .ai.adaptive_ai_brain import RECENT_PLAN_HISTORY_CAP
+from .ai.opponent import Opponent
 from .ai.trap_team import Observation, TrapTeam
 from .config import COLS, ROWS, TILE_SIZE, VIEWPORT_H, VIEWPORT_W
 from .entities import (
@@ -442,6 +443,9 @@ class TrapDirector:
             self.stairs.append(st)
 
     def on_bot_player_toggled(self, enabled: bool) -> None:
+        if enabled and hasattr(self, "team"):
+            # Never mix a demonstration into the human response model.
+            self.team.opponent = None
         self.player.bot_controlled = enabled
         if not enabled:
             self.player.set_bot_input(0.0, False, False, False)
@@ -480,6 +484,8 @@ class TrapDirector:
 
     def _on_player_jump_fx(self, pos: Vec2, g_dir: int) -> None:
         self.team.observe("jumps", pos)
+        if self.team.opponent:
+            self.team.opponent.respond("jump", self._sim_time)
         if self.vault_fx:
             self.vault_fx.jump(pos, g_dir)
         if self.particles is not None:
@@ -495,6 +501,8 @@ class TrapDirector:
 
     def _on_player_dash_fx(self, pos: Vec2, direction: int) -> None:
         self.team.observe("dashes", pos)
+        if self.team.opponent:
+            self.team.opponent.respond("dash", self._sim_time)
         if self.vault_fx:
             self.vault_fx.start_dash(pos, direction, self.player.gravity_dir)
         if self.particles is not None:
@@ -590,6 +598,11 @@ class TrapDirector:
             prev_strat_idx = int(prev_sig.split("|")[0])
         strat_choices = [i for i in range(len(strategies)) if i != prev_strat_idx]
         chosen_strat = self.rng.choice(strat_choices)
+        opponent = None
+        if not self.assets.headless and self.rl_policy is None and not self.game_state.bot_player_enabled:
+            previous = self.game_state.ai_memory.get(str(self.level_number), {})
+            opponent = Opponent(previous.get("opponent"))
+            chosen_strat = opponent.choose(strat_choices, chosen_strat)
         self._tactic_profile = chosen_strat % 3
         self._strategy_name = strategies[chosen_strat]
 
@@ -898,6 +911,7 @@ class TrapDirector:
         self._apply_verified_plan(
             hole_picks, wall_picks, spike_picks, from_respawn, chosen_strat, rejected_count
         )
+        self.team.opponent = opponent
 
     def _apply_verified_plan(
         self,
@@ -3189,8 +3203,17 @@ class TrapDirector:
         if nearest is not None and not nearest.is_confused:
             nearest.taunt_trap("surprise", True, 1.75)
 
+    def _finish_team(self, *, cleared: bool) -> None:
+        hit = self.team.finish(self._sim_time, None if cleared else self._death_source)
+        opponent = self.team.opponent
+        self.team.opponent = None
+        if opponent and opponent.engaged and not self.game_state.bot_player_enabled:
+            level = self.game_state.ai_memory.get(str(self.level_number))
+            if level is not None:
+                level["opponent"] = opponent.finish(self._sim_time, hit, cleared)
+
     def _on_portal_cleared(self, portal: ExitPortal) -> None:
-        self.team.finish(self._sim_time)
+        self._finish_team(cleared=True)
         self.last_cleared_portal_pos = portal.position
         if self.vault_fx:
             self.vault_fx.clear = (portal.position.x, portal.position.y, -1 if portal.is_inverted else 1)
@@ -3326,7 +3349,7 @@ class TrapDirector:
                 wl for wl in self.walls if wl.visible and wl.state in ("MOVING", "MOVING_HOME")
                 and wl.solid_rect.grow(4).intersects(self.player.aabb)
             ), None)
-        self.team.finish(self._sim_time, self._death_source)
+        self._finish_team(cleared=False)
         self.game_state.record_death()
         self.game_state.clear_temp_gears()
 
