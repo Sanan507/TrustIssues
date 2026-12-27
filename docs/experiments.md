@@ -1,6 +1,51 @@
 # Controller experiments and reproduction notes
 
-## Standalone reinforcement learning
+[Back to the game](../README.md)
+
+## Expanded controller
+
+```powershell
+python -m trust_issues.league --expanded --output rl_runs/vision --batch 4 --until-target
+```
+
+Start from the bundled policies or append `--warm-start rl_runs/search` to start from another standalone run. The laptop run uses `rl_runs/prevision`, a frozen copy of the earlier local trainer. That starting point differs from the bundled weights. Restart with the same arguments to resume. Keep one writer per directory. For a bounded run replace `--until-target` with `--rounds 1`.
+
+### What the model sees
+
+The original 12-unit policy keeps its inputs and weights. A new network with 32 and 16 tanh units adds seven corrections to its action scores. Initial output weights are zero so the first decisions match the parent. Mutations adjust the new layers and climbing offsets. The jump and dash masks still apply.
+
+| Signals | Count | What they measure |
+| --- | ---: | --- |
+| Player and goal | 8 | Relative portal position, motion, gravity, contact and timers |
+| Solid geometry | 44 | Eleven columns from −240 to +240 pixels at four heights |
+| Nearest alerts | 8 | Spike and moving or unstable surface in the action coordinate frame |
+| Spikes on either side | 6 | Presence, edge proximity and active state for each side |
+| Heading | 1 | Sign of the controller’s forward axis |
+
+Stages 4 and 6 keep a fixed forward axis from spawn toward the exit. Both sides remain visible when the player doubles back. The network receives no future trap schedules.
+
+### What earns points
+
+On stages 4 and 6, three consecutive grounded ticks in the same 40-pixel height band establish a landing. One band earns 340 points. Horizontal movement away from the first supported position in a band earns at most 300. Only the best score counts. Repeated jumps cannot accumulate points. Failed runs are capped at 4,000 before penalties. Portal entry earns 5,000 minus the tick index. Clear count outranks reward.
+
+### Where the data comes from
+
+The CPU generates episodes on demand. Each stage has 625 batches of 16 seeds plus four retained practice seeds, prioritizing previous clears. The pool contains 60,000 stage/seed pairs. This measures capacity, not completed episodes or distinct maps. At a batch boundary after 24 candidates, or after failed validation, the trainer rotates the 16 seeds.
+
+Training uses 20 layouts per batch. A candidate with at least 18 clears qualifies for 20 fresh validation attempts. Validation starts at seed 2,000,000. All six must validate at 18/20 before the joint test of 100 fresh attempts per stage. Each needs 90 clears. Failed stages resume search. See `progress.json` for results. The search can run indefinitely.
+
+### Inspect a saved model
+
+Wait until the requested stage files exist. Use separate seeds for diagnostics and change them after tuning.
+
+```powershell
+python -m trust_issues.diagnose --directory rl_runs/vision --levels 4 6 --seed 700000 --runs 20
+python -m trust_issues --level 6 --rl --rl-dir rl_runs/vision
+```
+
+## Original standalone controller
+
+The remaining experiments predate the expanded controller.
 
 Use `--rl` to play with a stage-specific neural policy. This mode constructs no
 BotPlayer or MotionPlanner. The trap director still checks layout solvability for

@@ -1,105 +1,194 @@
 # Trust Issues
 
-**A six-stage platformer where the traps study how you play.**  
-CS-272 · Artificial Intelligence · Python 3.11+ · pygame-ce
+A six-stage Python platformer for **CS-272 · Artificial Intelligence**. The traps watch where you land. Jump past a hole and the spike agent can bid for the tile under your next jump.
 
-![Shifting Gauntlet gameplay with the player airborne between moving stairs and the trap agents announcing their targets](docs/shifting-gauntlet.jpg)
+[Play](#play) · [Compare bots](#compare-bots) · [Explore six stages](#explore-six-stages) · [Train](#train) · [Code](#code)
 
-Jump early to clear a pit and a spike agent may target your landing. Dash through the next corridor and a wall agent may try to close it. In **Trust Issues**, the same arena lets you play against those agents, inspect their decisions, then hand the controls to a search algorithm or a trained neural network.
+![Shifting Gauntlet. The explorer is mid-jump while the spike and pit agents announce their targets.](docs/shifting-gauntlet.jpg)
 
-[Quick start](#quick-start) · [AI systems](#how-the-vault-reacts) · [Results](#can-the-network-beat-the-vault) · [Training guide](docs/experiments.md) · [Rights](LICENSE)
+## Play
 
-## Quick start
-
-From a fresh checkout of `feature/standalone-rl`, run these commands in PowerShell at the repository root. Keep the checkout intact so the game can find its assets and levels.
+From the repository root on Windows, with Python 3.12 installed:
 
 ```powershell
 py -3.12 -m venv .venv/game
-.\.venv\game\Scripts\Activate.ps1
+.\.venv\game\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\game\Scripts\python.exe -m trust_issues
+```
+
+For the shorter commands below, activate the environment with `.\.venv\game\Scripts\Activate.ps1` or substitute the full interpreter path for `python`.
+
+<details>
+<summary>macOS and Linux setup</summary>
+
+Use Python 3.11 or later. Keep the checkout intact so the game can find the maps and artwork.
+
+```sh
+python3 -m venv .venv/game
+source .venv/game/bin/activate
 python -m pip install -e ".[dev]"
 python -m trust_issues
 ```
 
-On macOS or Linux, use `python3 -m venv .venv/game` and `source .venv/game/bin/activate` for the first two steps. If PowerShell blocks activation, invoke `.\.venv\game\Scripts\python.exe` directly in place of `python`.
+</details>
 
-### A two-minute team demo
+<details>
+<summary>Keyboard controls</summary>
 
-1. Run `python -m trust_issues --level 4 --bot`. Watch how the planner changes direction to climb toward the portal.
-2. Press **F3** or **Tab** and select **Agents**. Watch which trap wins a placement bid and which proposals the director rejects. Press **B** to take control.
-3. Run `python -m trust_issues --level 4 --rl --rl-dir experiments/2026-12-27`. Watch the learned controller attempt the same stage. For a controlled comparison of layouts, use the seeded diagnostic below.
-
-| Input | Action |
+| Action | Keys |
 | --- | --- |
-| A / D or arrow keys | Move |
-| Space, W or Up | Jump. Release early for a shorter jump |
-| Shift, K or X | Dash |
-| R / Esc | Retry / pause |
-| B / F3 | Toggle bot / inspect AI |
-| F11 or Alt+Enter | Switch fullscreen and windowed play |
+| Move | A / D or arrow keys |
+| Jump | Space, W or Up. Release early for a shorter jump. |
+| Dash | Shift, K or X |
+| Retry / pause | R / Esc |
+| Toggle bot | B |
+| Inspect agents | F3 or Tab |
+| Fullscreen | F11 or Alt+Enter |
 
-## How the vault reacts
+</details>
 
-The director observes velocity, jumps, dashes and landing patterns. Trap agents compete for placement and activation. The director checks the proposed geometry, enforces warning windows and tracks which agents contributed to a death. A* checks whether the layout has a plausible route under the jump model. Timing can still make a particular attempt difficult.
+## Compare bots
+
+Start with **Shifting Gauntlet**. Watch the planner climb, then run the standalone policy. Press **F3 → Agents** to see which trap wins a bid. Press **B** to take over.
+
+| Controller | Command | What decides the next move |
+| --- | --- | --- |
+| Planner | `python -m trust_issues --level 4 --bot` | Simulated jumps and landings |
+| Hybrid | `python -m trust_issues --level 2 --hybrid` | A network trained on planner examples ranks moves on stages 1–3. The planner handles stages 4–6. |
+| Standalone | `python -m trust_issues --level 4 --rl` | A stage-specific network selects one of seven actions without planner help. |
+
+<details>
+<summary>How do the traps decide where to strike?</summary>
 
 | System | Technique | Decision |
 | --- | --- | --- |
-| Player predictor | Kalman filtering and gravity simulation | Where is the player likely to land? |
-| Spike agent | Thompson sampling | Which timing and range have worked against this player? |
+| Player predictor | Kalman filtering and gravity simulation | Where might the player land? |
+| Spike agent | Thompson sampling | Which timing and range worked previously? |
 | Wall agent | Genetic search | Which movement and warning parameters create pressure? |
-| Moving platforms | Fuzzy logic | Should a platform carry, lure or disrupt the player? |
+| Moving platforms | Fuzzy logic | Carry, lure or disrupt? |
 | Stairs | Monte Carlo tree search | Which stair arrangement should be proposed? |
-| Trap director | Utility bids and A* reachability | Which proposals can activate together? |
+| Director | Utility bids and A* reachability | Which proposals can activate together? |
 
-### Three ways to run a bot
+The director checks whether the geometry admits a route under a simplified jump model. A route can still be difficult to time. The standalone player never receives the director’s path.
 
-| Mode | Try it | How actions are chosen |
-| --- | --- | --- |
-| Planner | `python -m trust_issues --level 6 --bot` | Simulates movement and ranks future landings. |
-| Hybrid | `python -m trust_issues --level 2 --hybrid` | A network trained on planner demonstrations ranks moves on stages 1–3. Stages 4–6 use the planner. |
-| Standalone RL | `python -m trust_issues --level 5 --rl` | A separate policy per stage chooses from seven actions using current observations. No planner path, demonstrations or fallback. |
+</details>
 
-The standalone controller uses 37 inputs, 12 hidden units and seven action scores. Every eight ticks, or sooner when an alert changes, it chooses movement, jump or dash. Evolutionary policy search mutates the weights and rewards successful play. Training runs on CPU with the real physics and temporary saves.
+## Explore six stages
 
-## Can the network beat the vault?
+Open a stage to inspect the failures and rerun specific attempts. These are **frozen baseline results** from December 27, 2026, before the vision upgrade. Each stage used ten first attempts with fresh memory and seeds 90000–90009.
 
-**The target is 90 first-attempt clears out of 100 on every stage.** The frozen December 27, 2026 experiment below is a smaller diagnostic. Each controller saw seeds 90000–90009 with fresh memory and all trap agents active. The six checkpoints are separate from the bundled defaults and from ongoing local training.
+<details>
+<summary><strong>1 · Warm Welcome</strong> — 6/10 clears</summary>
 
-| Stage | Checkpoint trial | Clears | What ended the other attempts |
-| --- | ---: | ---: | --- |
-| 1 · Warm Welcome | 37 | 6/10 | 2 pits, 1 spike, 1 timeout |
-| 2 · Helpful Friends | 28 | 5/10 | 5 spikes |
-| 3 · Pinch & Bait | 28 | 8/10 | 1 spike, 1 pit |
-| 4 · Shifting Gauntlet | 32 | 0/10 | 7 pits, 3 spikes |
-| 5 · Topsy-Turvy | 9 | 9/10 | 1 spike |
-| 6 · Three-Tier Ascent | 32 | 0/10 | 7 spikes, 1 pit, 2 timeouts |
-
-[Inspect all 60 attempts](experiments/2026-12-27/results.csv) · [View the frozen weights](experiments/2026-12-27) · [Read the experiment history](docs/experiments.md)
+Seeds 90000 and 90003 ended in the same pit at x = 550. On 90002 the bot reached the portal in 274 ticks.
 
 ```powershell
-# Reproduce the table, or append --levels 4 6 to isolate both climbs
-python -m trust_issues.diagnose --directory experiments/2026-12-27 --seed 90000 --runs 10
-
-# Run one bounded training round from the bundled policies
-python -m trust_issues.league --output rl_runs/team-demo --rounds 1 --batch 8
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 1 --seed 90000 --runs 4
 ```
 
-### What to improve next
+[Map](levels/level_1.json) · [Frozen weights](experiments/2026-12-27/stage1.json)
 
-**Stage 4** tests the transition from the starting floor to the first ledge. No attempt in this sample landed a full tile above spawn. Reward stable landings and recovery after missed jumps. Track the fraction of runs that reach each tier.
+</details>
 
-**Stage 6** starts toward the left. The current terrain sensor samples 240 pixels to the right and only 40 to the left. Six attempts hit a spike at x = 522 on tick 132. On seed 90002 the policy kept running through three warning observations with jump available. Test symmetric terrain sensing and direction-relative hazard distances, then retrain and measure spike deaths on fresh layouts.
+<details>
+<summary><strong>2 · Helpful Friends</strong> — 5/10 clears</summary>
 
-## Working on the project
+All five failures were spikes. On adjacent seeds 90000 and 90001 the same policy went from a spike hit to a clear.
 
-| Start here | What lives there |
-| --- | --- |
-| [Director](src/trust_issues/director.py) | Game loop, trap coordination, placement checks and outcomes |
-| [AI](src/trust_issues/ai) | Planner, perception, neural policies and reachability |
-| [Entities](src/trust_issues/entities) and [levels](levels) | Player physics, moving objects and six maps |
-| [Trainer](src/trust_issues/league.py) and [diagnostics](src/trust_issues/diagnose.py) | Checkpoints, validation and per-attempt measurements |
-| [Tests](tests) | Headless gameplay, controller isolation and training checks |
+```powershell
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 2 --seed 90000 --runs 2
+```
 
-Run these checks before sharing changes. Keep local training runs in `rl_runs/`. Use separate output folders for concurrent experiments and never replace bundled weights on the strength of training scores alone.
+[Map](levels/level_2.json) · [Frozen weights](experiments/2026-12-27/stage2.json)
+
+</details>
+
+<details>
+<summary><strong>3 · Pinch & Bait</strong> — 8/10 clears</summary>
+
+The two misses were different. The bot hit a spike at tick 86 on 90007 and fell into a pit at tick 186 on 90008.
+
+```powershell
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 3 --seed 90007 --runs 2
+```
+
+[Map](levels/level_3.json) · [Frozen weights](experiments/2026-12-27/stage3.json)
+
+</details>
+
+<details>
+<summary><strong>4 · Shifting Gauntlet</strong> — 0/10 clears</summary>
+
+Seven pits and three spike hits. The bot never landed a full tile above spawn. On 90003, 90007 and 90008 it fell at the far right edge on tick 216.
+
+```powershell
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 4 --seed 90007 --runs 2
+```
+
+[Map](levels/level_4.json) · [Frozen weights](experiments/2026-12-27/stage4.json)
+
+</details>
+
+<details>
+<summary><strong>5 · Topsy-Turvy</strong> — 9/10 clears</summary>
+
+Only seed 90008 ended in a spike hit. The next attempt finished with the player near the ceiling at y = 126.
+
+```powershell
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 5 --seed 90008 --runs 2
+```
+
+[Map](levels/level_5.json) · [Frozen weights](experiments/2026-12-27/stage5.json)
+
+</details>
+
+<details>
+<summary><strong>6 · Three-Tier Ascent</strong> — 0/10 clears</summary>
+
+Six runs ended at x = 522 on tick 132. On seed 90002 the bot kept moving left after three spike warnings with jump available. The other four attempts ended in one spike hit, one pit and two timeouts.
+
+```powershell
+python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 6 --seed 90002 --runs 3
+```
+
+[Map](levels/level_6.json) · [Frozen weights](experiments/2026-12-27/stage6.json)
+
+</details>
+
+[All 60 attempts](experiments/2026-12-27/results.csv) · [Reproduce the full benchmark](docs/experiments.md#original-standalone-controller)
+
+## Train
+
+The original sensor looked 240 pixels right and 40 left. Stage 6 starts toward the left. The expanded controller reads **240 pixels in each direction** and tracks spikes on both sides. A 32-unit layer and a 16-unit layer adjust the original network’s action scores. On stages 4 and 6, height earns points only after three consecutive supported ticks.
+
+<details>
+<summary>Run one short experiment</summary>
+
+```powershell
+python -m trust_issues.league --expanded --output rl_runs/demo --rounds 1 --batch 4
+python -m trust_issues --rl --rl-dir rl_runs/demo --level 4
+```
+
+Training runs on CPU and keeps the bundled models unchanged. The game generates layouts on demand from 10,000 training seeds per stage. Each batch uses 16 of them plus four retained practice layouts.
+
+</details>
+
+<details>
+<summary>Train until each stage clears 90 of 100 fresh attempts</summary>
+
+```powershell
+python -m trust_issues.league --expanded --output rl_runs/vision --until-target --batch 4
+```
+
+Use one process per output folder. Stop with Ctrl+C and rerun the same command to resume. The search can run indefinitely. The trainer saves stage files and records validation in `progress.json`. Training scores alone cannot pass the final test.
+
+</details>
+
+[Training protocol and checkpoint formats](docs/experiments.md) · [Vision](src/trust_issues/ai/vision.py) · [Rewards](src/trust_issues/train_rl.py)
+
+## Code
+
+[Director](src/trust_issues/director.py) · [Controllers](src/trust_issues/ai) · [Physics](src/trust_issues/entities) · [Maps](levels) · [Tests](tests)
 
 ```powershell
 python -m ruff check src tests
@@ -107,6 +196,4 @@ python -m pytest -q
 python -m trust_issues --headless --level 4 --rl --ticks 180
 ```
 
-## Rights and permissions
-
-© 2026 the respective Trust Issues contributors. **All rights reserved.** Request written permission before reuse. See [LICENSE](LICENSE) for the full notice. Third-party materials retain their own terms, including the [bundled font license](assets/fonts/OFL.txt).
+© 2026 the respective Trust Issues contributors. **All rights reserved.** Request written permission before reuse. [Rights notice](LICENSE) · [Font license](assets/fonts/OFL.txt)

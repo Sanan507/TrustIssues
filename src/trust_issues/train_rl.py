@@ -12,6 +12,31 @@ from .director import TrapDirector
 from .storage import LocalStorage
 
 
+class LandingReward:
+    """Only count sustained support. Repeating a jump cannot accumulate bonuses."""
+
+    def __init__(self, spawn):
+        self.spawn = spawn
+        self.streak = 0
+        self.tier = None
+        self.starts = {}
+        self.best = 0.0
+
+    def update(self, p, grounded):
+        if not grounded:
+            self.streak = 0
+            return self.best
+        tier = max(0, round((self.spawn.y - p.y) / 40))
+        self.streak = self.streak + 1 if tier == self.tier else 1
+        self.tier = tier
+        if self.streak >= 3:
+            start = self.starts.setdefault(tier, p.x if tier else self.spawn.x)
+            # A new tier dominates even a full-width run across the previous one.
+            score = 340 * tier + min(300, abs(p.x - start) * 0.25)
+            self.best = max(self.best, min(4000, score))
+        return self.best
+
+
 def rollout(level, seed, weights, *, training=True, trace=None, audit=None):
     random.seed(seed)
     game = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False), bot_enabled=True)
@@ -24,6 +49,7 @@ def rollout(level, seed, weights, *, training=True, trace=None, audit=None):
         d.player.on_died.append(lambda reason: audit.update(outcome=reason))
     best = 0
     landings = {}
+    stable = LandingReward(spawn) if level in (4, 6) and len(weights) == 6 else None
     improved = 0
     for tick in range(720 if level in (4, 6) else 360):
         d.step(FIXED_DT)
@@ -39,7 +65,9 @@ def rollout(level, seed, weights, *, training=True, trace=None, audit=None):
             return best - 80, tick + 1, False
         p = d.player.position
         progress = abs(p.x - spawn.x)
-        if level in (4, 6):
+        if stable is not None:
+            progress = stable.update(p, d.player.on_floor)
+        elif level in (4, 6):
             climb = spawn.y - p.y
             if d.player.on_floor:
                 x, y = p.as_int_tuple()

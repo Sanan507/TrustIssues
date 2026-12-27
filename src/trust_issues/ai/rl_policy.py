@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .neural import ACTIONS, forward, observe
+from .vision import correction, scan
 
 MODEL_DIR = Path(__file__).with_name("policies")
 PERIOD = 8
@@ -46,11 +47,13 @@ class RLPolicy:
         if self.left == 0 or alerts != self.alerts:
             self.alerts = alerts
             direction = 1 if portal.center.x >= player.position.x else -1
-            if len(self.weights) == 3:
+            if len(self.weights) >= 3 and self.weights[2]:
                 direction = 1 if portal.center.x >= player.spawn_position.x else -1
             features = observe(player, solids, spikes, portal)
             features[0] *= direction
             features[2] *= direction
+            if len(self.weights) == 6:
+                features.extend(scan(player, solids, spikes, features, direction))
             inputs = (
                 features,
                 self.landing,
@@ -69,9 +72,12 @@ class RLPolicy:
 
     def decide(self, features, landing, jump_blocked, dash_blocked):
         _, logits = forward(self.weights, features)
-        if len(self.weights) == 3:
+        if len(self.weights) >= 3 and self.weights[2]:
             bias = self.weights[2][landing]
             logits = [z + b for z, b in zip(logits, bias)]
+        if len(self.weights) == 6:
+            delta = correction(self.weights, features[38:])
+            logits = [z + adjustment for z, adjustment in zip(logits, delta)]
         if jump_blocked:
             logits[3:5] = [-float("inf")] * 2
         if dash_blocked:

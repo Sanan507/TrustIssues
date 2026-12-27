@@ -28,6 +28,8 @@ def main():
         record = json.loads(path.read_text())
         if record["level"] != level:
             parser.error(f"Wrong level in {path}")
+        if "epoch" in record and args.seed < 1_070_000 and args.seed + args.runs > 1_010_000:
+            parser.error("Choose seeds outside the expanded training pool")
         if args.seed < record["seed"] + 10 and args.seed + args.runs > record["seed"]:
             parser.error(f"Choose seeds outside the current training batch for stage {level}")
         records[level] = record
