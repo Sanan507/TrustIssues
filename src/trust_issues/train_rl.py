@@ -12,11 +12,11 @@ from .director import TrapDirector
 from .storage import LocalStorage
 
 
-def rollout(level, seed, weights, *, training=True):
+def rollout(level, seed, weights, *, training=True, trace=None):
     random.seed(seed)
     game = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False), bot_enabled=True)
     game.game_state.begin_level(level)
-    policy = RLPolicy(weights)
+    policy = RLPolicy(weights, trace=trace)
     d = TrapDirector(level, game.game_state, game.audio, game.assets, random.Random(seed), rl_policy=policy)
     spawn = d.player.position
     best = 0

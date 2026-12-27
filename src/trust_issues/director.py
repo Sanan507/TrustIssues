@@ -2495,9 +2495,14 @@ class TrapDirector:
     # RUNTIME SIMULATION STEP
     # ------------------------------------------------------------------
     def _collect_solid_rects(self) -> list[tuple[RectF, Any]]:
-        solids: list[tuple[RectF, Any]] = []
-        for c, r in self._live_solid_cells:
-            solids.append((RectF(float(c) * TILE_SIZE, float(r) * TILE_SIZE, TILE_SIZE, TILE_SIZE), None))
+        cells = tuple(self._live_solid_cells)
+        if cells != getattr(self, "_cached_cells", None):
+            self._cached_cells = cells
+            self._static_solids = [
+                (RectF(float(c) * TILE_SIZE, float(r) * TILE_SIZE, TILE_SIZE, TILE_SIZE), None)
+                for c, r in cells
+            ]
+        solids: list[tuple[RectF, Any]] = self._static_solids.copy()
         for fl in self.floors:
             if fl.is_solid:
                 solids.append((fl.solid_rect, fl))

@@ -173,3 +173,30 @@ The activation auction gives at least 200 ms of warning and allows at most two w
 - `levels/` — JSON stage definitions for Stages 1–6 (`level_1.json`–`level_6.json`)
 - `assets/` — Sprites, backgrounds, TrueType fonts, and audio SFX/BGM
 - `tests/` — Pytest unit and headless integration tests
+
+## Resumable standalone RL training
+
+Run from an environment with the game installed or with `PYTHONPATH=src`.
+
+```sh
+python -m trust_issues.league --until-target --batch 8
+```
+
+This CPU job can run indefinitely. Stop with Ctrl+C and repeat the command to resume.
+For a bounded experiment replace `--until-target` with `--rounds 1`. Use one writer per
+output folder. The default folder is `rl_runs/search`. Its stage files store the current
+weights and scores. The bundled models remain unchanged.
+
+Each stage starts with its own network. Candidates compete on the same ten training
+layouts with first-attempt clears ranked ahead of reward. The trainer tries previous
+failures first and stops evaluating a candidate when even winning every remaining
+episode cannot match the incumbent. It reuses a seeded episode only if every action
+matches. This requires deterministic physics and trap decisions. The layout checker
+still enforces reachability for traps. The network receives no path or planner actions.
+
+At nine clears, the candidate gets 20 fresh validation layouts. A score below 18
+triggers a new training set. When all six qualify, the trainer tests each on the
+same 100 fresh seeds without replay. Every stage needs at least 90 wins. Failed
+stages resume training and the next test uses new seeds. See `progress.json` for
+validation results, the last complete test and the completion flag. These rates
+measure trap variation on the six existing maps, not transfer to new maps.

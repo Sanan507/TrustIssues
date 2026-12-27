@@ -10,7 +10,8 @@ PERIOD = 8
 
 
 class RLPolicy:
-    def __init__(self, weights):
+    def __init__(self, weights, *, trace=None):
+        self.trace = trace
         self.weights = weights
         self.reset()
 
@@ -50,18 +51,29 @@ class RLPolicy:
             features = observe(player, solids, spikes, portal)
             features[0] *= direction
             features[2] *= direction
-            _, logits = forward(self.weights, features)
-            if len(self.weights) == 3:
-                bias = self.weights[2][self.landing]
-                logits = [z + b for z, b in zip(logits, bias)]
-            if not player.on_floor and player._coyote_timer <= dt:
-                logits[3:5] = [-float("inf")] * 2
-            if player._dash_cooldown_timer > dt or player._dash_timer > 0:
-                logits[5:7] = [-float("inf")] * 2
-            action = max(range(len(logits)), key=logits.__getitem__)
+            inputs = (
+                features,
+                self.landing,
+                not player.on_floor and player._coyote_timer <= dt,
+                player._dash_cooldown_timer > dt or player._dash_timer > 0,
+            )
+            action = self.decide(*inputs)
+            if self.trace is not None:
+                self.trace.append((inputs, action))
             move, jump, dash = ACTIONS[action]
             self.move = move * direction
             self.left = PERIOD
             self.status_text = "RL " + ("Dash" if dash else "Jump" if jump else "Move" if move else "Wait")
         self.left -= 1
         return dict(move=self.move, jump_pressed=jump, jump_released=False, dash_pressed=dash)
+
+    def decide(self, features, landing, jump_blocked, dash_blocked):
+        _, logits = forward(self.weights, features)
+        if len(self.weights) == 3:
+            bias = self.weights[2][landing]
+            logits = [z + b for z, b in zip(logits, bias)]
+        if jump_blocked:
+            logits[3:5] = [-float("inf")] * 2
+        if dash_blocked:
+            logits[5:7] = [-float("inf")] * 2
+        return max(range(len(logits)), key=logits.__getitem__)
