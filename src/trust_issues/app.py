@@ -51,8 +51,10 @@ class TrustIssuesApp:
         start_level: int | None = None,
         bot_enabled: bool = False,
         storage: LocalStorage | None = None,
+        neural_bot: bool = False,
     ) -> None:
         self.headless = headless
+        self.neural_bot = neural_bot
         self.is_fullscreen: bool = False
         if not headless:
             _enable_windows_dpi_awareness()
@@ -140,7 +142,7 @@ class TrustIssuesApp:
         self._latched_dash_pressed: bool = False
 
         self.game_state.on_bot_toggled.append(self._sync_bot)
-        if bot_enabled:
+        if bot_enabled or neural_bot:
             self.game_state.set_bot_player_enabled(True)
         if start_level is not None:
             self._start_level_from_select(start_level)
@@ -316,6 +318,10 @@ class TrustIssuesApp:
             if self.hud is not None:
                 self.hud.cleanup()
             self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets)
+            if self.neural_bot and lvl in (1, 2, 3):
+                from .ai.neural import NeuralRunner
+
+                NeuralRunner.load().attach(self.director)
             self.director.on_respawn = self._respawn_with_shatter
             self.director.on_level_cleared.append(self._on_stage_cleared)
             self.hud = self._create_hud()

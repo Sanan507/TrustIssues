@@ -67,6 +67,8 @@ class MotionPlanner:
     TARGET_PROGRESS = 155.0
 
     def __init__(self) -> None:
+        self.policy = None
+        self.last_alerts = ()
         self.steps: deque[Step] = deque()
         self.hazards: list[RectF] = []
         self.gravity = 1
@@ -76,6 +78,12 @@ class MotionPlanner:
         self, player: PlayerExplorer, dt: float, solids: list[tuple[RectF, Any]],
         hazards: list[RectF], goal: RectF, route: list[Vec2],
     ) -> Step | None:
+        if self.policy is not None:
+            # A trap can start warning in the middle of a cached jump.
+            alerts = self.policy.alerts(solids)
+            if alerts != self.last_alerts:
+                self.steps.clear()
+                self.last_alerts = alerts
         if self.steps and (
             self.hazards != hazards or self.gravity != player.gravity_dir or self.goal != goal
             or self.steps[0].position.distance_to(player.position) > 5
@@ -85,18 +93,20 @@ class MotionPlanner:
             self.hazards = hazards
             self.goal = goal
             self.gravity = player.gravity_dir
-            self.steps.extend(self._search(player, dt, solids, hazards, goal, route))
+            self.steps.extend(self._search(player, dt, solids, hazards, goal, route, self.policy))
         return self.steps.popleft() if self.steps else None
 
     @classmethod
     def _search(
         cls,
         player: PlayerExplorer, dt: float, solids: list[tuple[RectF, Any]],
-        hazards: list[RectF], goal: RectF, route: list[Vec2],
+        hazards: list[RectF], goal: RectF, route: list[Vec2], policy=None,
     ) -> list[Step]:
         # Freeze moving surfaces for this short prediction. Replan on drift.
         buckets: dict[tuple[int, int], list[tuple[RectF, None]]] = {}
-        for rect, _ in solids:
+        for rect, obj in solids:
+            if policy is not None and policy.crumbling(obj):
+                continue
             for col in range(int((rect.left - 24) // 80), int((rect.right + 24) // 80) + 1):
                 for row in range(int((rect.top - 16) // 80), int((rect.bottom + 62) // 80) + 1):
                     buckets.setdefault((col, row), []).append((rect, None))
@@ -123,6 +133,11 @@ class MotionPlanner:
                 actions.extend([(1, True, False), (-1, True, False)])
             if can_dash:
                 actions.extend([(1, False, True), (-1, False, True)])
+            # Use the model as a search preference only. Every candidate still
+            # goes through the same collision, hazard and landing checks.
+            preferences = policy.preferences(state, solids, goal) if policy else {}
+            if preferences:
+                actions.sort(key=lambda action: -preferences[action])
             for move, jump, dash in actions:
                 sim = _forecast_player(state)
                 steps = path.copy()
@@ -155,5 +170,6 @@ class MotionPlanner:
                         if start - best >= cls.TARGET_PROGRESS:
                             return answer
                     serial += 1
-                    heapq.heappush(frontier, (cost + len(steps) * 1.6, serial, sim, steps))
+                    bonus = preferences.get((move, jump, dash), 0.0) * 35
+                    heapq.heappush(frontier, (cost + len(steps) * 1.6 - bonus, serial, sim, steps))
         return answer

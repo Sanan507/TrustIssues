@@ -12,6 +12,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Trust-Issues — 2D Adaptive-Trap Platformer")
     parser.add_argument("--level", type=int, default=None, help="Jump directly to stage 1..6")
     parser.add_argument("--bot", action="store_true", help="Enable autonomous Bot Player")
+    parser.add_argument("--hybrid", action="store_true", help="Neural-guided planner on stages 1-3")
     parser.add_argument("--headless", action="store_true", help="Run headless simulation without window")
     parser.add_argument("--ticks", type=int, default=240, help="Ticks to simulate in --headless mode")
     args = parser.parse_args(argv)
@@ -24,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
             headless=True,
             start_level=lvl,
             bot_enabled=True,
+            neural_bot=args.hybrid,
             storage=LocalStorage(persist=False),
         )
         res = app.run_headless_sim(ticks=max(1, args.ticks))
@@ -39,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
         headless=False,
         start_level=args.level,
         bot_enabled=args.bot,
+        neural_bot=args.hybrid,
     )
     app.run_interactive()
     return 0
