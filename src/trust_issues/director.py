@@ -34,6 +34,7 @@ from .stage_themes import (
     get_stage_theme,
     render_antigravity_cues,
 )
+from .vault_fx import VaultEffects
 from .vault_stone import draw_arena
 
 try:
@@ -100,6 +101,7 @@ class TrapDirector:
         self.player._facing = initial_facing
         self.player.on_died.append(self._on_player_died)
         self._attach_player_particle_callbacks()
+        self.vault_fx = None if assets.headless else VaultEffects(game_state)
 
         self.exit_portals: list[ExitPortal] = []
         self._goal_positions: list[Vec2] = []
@@ -478,17 +480,23 @@ class TrapDirector:
 
     def _on_player_jump_fx(self, pos: Vec2, g_dir: int) -> None:
         self.team.observe("jumps", pos)
+        if self.vault_fx:
+            self.vault_fx.jump(pos, g_dir)
         if self.particles is not None:
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=6)
 
     def _on_player_land_fx(self, pos: Vec2, g_dir: int, impact_speed: float) -> None:
         self.team.observe("landings", pos)
+        if self.vault_fx:
+            self.vault_fx.land(pos, g_dir, impact_speed)
         if self.particles is not None:
             count = 8 if abs(impact_speed) > 360.0 else 5
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=count)
 
     def _on_player_dash_fx(self, pos: Vec2, direction: int) -> None:
         self.team.observe("dashes", pos)
+        if self.vault_fx:
+            self.vault_fx.start_dash(pos, direction, self.player.gravity_dir)
         if self.particles is not None:
             self.particles.emit_dash(pos, direction, count=8)
 
@@ -2657,6 +2665,9 @@ class TrapDirector:
             self.player.bot_controlled = False
             self.player.set_bot_input(0.0, False, False, False)
 
+        if self.vault_fx:
+            self.vault_fx.update(delta, self.walls, self.floors)
+
         self.player.physics_step(
             delta,
             move_input,
@@ -2697,6 +2708,8 @@ class TrapDirector:
             if gear.check_pickup(p_aabb, self.player.is_dead, self.player.is_locked):
                 if self.particles is not None:
                     self.particles.emit_sparkle(gear.position, color=(252, 214, 78), count=14)
+                if self.vault_fx:
+                    self.vault_fx.collect(gear)
                 self.trigger_feedback("medium")
 
         # Exit Portal check
@@ -3179,6 +3192,8 @@ class TrapDirector:
     def _on_portal_cleared(self, portal: ExitPortal) -> None:
         self.team.finish(self._sim_time)
         self.last_cleared_portal_pos = portal.position
+        if self.vault_fx:
+            self.vault_fx.clear = (portal.position.x, portal.position.y, -1 if portal.is_inverted else 1)
         self.player.is_locked = True
         self.player.velocity = Vec2(0.0, 0.0)
         getattr(self.game_state, "save_ai_memory", lambda: None)()
@@ -3334,6 +3349,8 @@ class TrapDirector:
             death_col = (214, 107, 245) if self.player.gravity_dir < 0 else (242, 92, 79)
             self.particles.emit_death(Vec2(self.player.position.x, burst_y), color=death_col, count=18)
         self.trigger_feedback("large")
+        if reason == "pit" and self.vault_fx:
+            self.vault_fx.pit = (self.player.position.x, 1 if self.player.position.y > 0 else -1)
         if reason == "pit":
             self.game_state.post_agent_feed("Hole Agent", "Watch that bottomless drop!", (245, 158, 51))
         else:
@@ -3369,6 +3386,8 @@ class TrapDirector:
                 buddy.taunt_trap("surprise", False, 1.55)
 
         def _do_respawn() -> None:
+            if self.vault_fx:
+                self.vault_fx.reset()
             self.player.respawn()
             self.game_state.attempt_count += 1
             self.plan_collective_ambush(True)
@@ -3652,6 +3671,8 @@ class TrapDirector:
         for npc in self.helper_npcs:
             npc.render(target, self.assets)
 
+        if self.vault_fx:
+            self.vault_fx.render(target, self.player, self.golden_gears, self.exit_portals)
         self.player.render(target, self.assets)
 
         if self.particles is not None:

@@ -619,6 +619,8 @@ class TrustIssuesApp:
     def render_to_canvas(self, include_shatter: bool = True) -> pygame.Surface:
         if include_shatter and self.shatter.covers_screen:
             self.shatter.render(self.canvas)
+            if self.director and self.director.vault_fx:
+                self.director.vault_fx.pit_frame(self.canvas, self.shatter.burst_progress * 0.5)
             return self.canvas
         self.canvas.fill((20, 25, 36))
         if self.mode == "title":
@@ -641,7 +643,8 @@ class TrustIssuesApp:
         if include_shatter and self.shatter.active:
             self.shatter.render(self.canvas)
         if include_shatter and self.zoom_transition.active:
-            self.zoom_transition.render(self.canvas)
+            fx = self.director.vault_fx if self.director else None
+            self.zoom_transition.render(self.canvas, fx.exit_frame if fx and fx.clear else None)
         return self.canvas
 
     def present(self) -> None:
