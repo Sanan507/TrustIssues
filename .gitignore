@@ -95,3 +95,6 @@ save_data.json
 presentation/
 *.pptx
 *.ppt
+
+# Local training runs, separate from bundled policies
+/rl_runs/

@@ -34,6 +34,66 @@ python -m pytest -v
 python -m ruff check src tests
 ```
 
+## Standalone reinforcement learning
+
+Use `--rl` to play with a stage-specific neural policy. This mode constructs no
+BotPlayer or MotionPlanner. The trap director still checks layout solvability for
+the game, but those paths are never supplied to the RL controller.
+
+```powershell
+$env:PYTHONPATH = "src"
+python -m trust_issues --rl --level 3
+python -m trust_issues.train_rl --evaluate-only --eval-seed 50000 --eval-runs 5
+
+# Train separately from the bundled checkpoints, using the real game headlessly
+python -m trust_issues.train_rl --levels 1 2 3 5 --trials 40
+python -m trust_issues.train_rl --levels 4 6 --practice 1000 --trials 70 --seed 31000
+python -m trust_issues --rl --rl-dir rl_runs --level 1
+
+# Continue search from saved weights into a different directory
+python -m trust_issues.train_rl --warm-start rl_runs --output rl_runs/next --levels 1 --seed 41000
+```
+
+Training uses **evolutionary policy search**, a gradient-free reinforcement
+learning method. Each candidate network controls the player through an episode.
+Better returns select parents for the next weight mutations. New runs start with
+random weights and action biases favoring forward movement. Training uses no
+demonstrations. Training and evaluation use temporary in-memory game saves.
+
+The policy shares the observation encoder and seven action definitions with the
+imitation experiment. It uses 37 features, a bias, 12 tanh units and seven scores.
+It chooses controls every eight ticks or sooner on trap warnings and gravity
+changes. Jump and dash are masked during cooldown. The control direction is
+relative to the portal. For the climbing stages it uses the starting orientation
+and learned score offsets indexed by the height of the last landing.
+
+Progress and higher landings earn reward. Death and stalling incur penalties.
+Reaching the portal earns 5000 minus elapsed ticks. On 4 and 6, practice first
+uses the actual player physics on bare platforms, then training switches to the
+full trap director. Practice results are excluded from evaluation. Evaluation
+counts first-attempt portal entries within 360 ticks on ordinary stages or
+720 on climbing stages. Use new seeds for comparisons after tuning.
+
+### First standalone benchmark
+
+The bundled checkpoints cleared **14 of 30** first attempts with all trap agents
+active. The five seeds per stage were 50000–50004 in that order. Each attempt
+started with fresh game memory. These results are individual stage attempts,
+not a campaign completion rate.
+
+| Stage | Clears | Ticks until first clear, death or timeout |
+| --- | --- | --- |
+| 1 | 1/5 | 170, 92, 192, 167, 310 |
+| 2 | 4/5 | 276, 124, 270, 204, 218 |
+| 3 | 5/5 | 184, 192, 195, 170, 190 |
+| 4 | 0/5 | 137, 112, 152, 515, 100 |
+| 5 | 4/5 | 50, 246, 227, 228, 231 |
+| 6 | 0/5 | 140, 720, 132, 132, 132 |
+
+Stages 4 and 6 each reached the portal in bare-platform practice. The policies
+still need work on lower-tier traps and recovery during the climb. The original
+and hybrid bots remain available independently.
+
 ## Experimental neural runner
 
 Run these from the repo root with the game environment active. Training uses the CPU,
