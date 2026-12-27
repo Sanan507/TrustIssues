@@ -2,6 +2,40 @@
 
 [Back to the game](../README.md)
 
+## Reverse curriculum
+
+Run from a stopped full-network PPO experiment. The first launch copies the actor, critic, Adam moments, trial counters, best checkpoints, validation seed cursor and qualified stages into a separate folder. Keep one writer per folder. Repeat the command to resume. Use `--rounds 1` instead of `--until-target` for a bounded round.
+
+```powershell
+python -m trust_issues.ppo --curriculum --warm-start rl_runs/full_ppo --output rl_runs/curriculum --until-target
+```
+
+### Reading a lesson
+
+Only stages 4 and 6 use training-only starting positions. Their maps mirror one another. The agent receives the usual observations and tries to reach the real portal. It gets no route, target waypoint, demonstration or planner action. An obstructed starting band falls back to the original spawn. All traps stay enabled.
+
+| Lesson | Starting region |
+| --- | --- |
+| 0 and 1 | Exit platform, first near the portal and then farther away |
+| 2 | Across the upper gap |
+| 3 | Raised side ledge |
+| 4 and 5 | Two sides of the middle gap |
+| 6 and 7 | Lower climbing ledges |
+| 8 | Ground floor near the first climb |
+| 9 | Original spawn |
+
+In a default batch, five attempts practise the current lesson, two revisit earlier lessons and one starts at the original spawn. Lesson 0 uses seven focused attempts because it has no earlier lesson. At lesson 9 the focused attempts also start from spawn.
+
+At a batch boundary after at least 15 focused attempts, 70% or more clears advances one lesson. Below 20% moves practice back one lesson. Other results repeat the lesson. The two stages advance independently. The trainer stores the pre-update model on promotion. When it steps back, it restores that lesson checkpoint and discards the batch collected under the previous policy. Two consecutive full validation scores below the best trigger restoration of the best full-stage weights, critic and optimizer. Episode counters keep advancing.
+
+### Measuring transfer
+
+The log records sampled lesson outcomes separately from full validation. For example, `lesson 0/9 focus 5/7 original 0/1 next 0` means five near-exit successes, one failed original attempt and no promotion yet. Validation uses fresh, unmodified full levels every five updates. A stage qualifies at 18/20. The final test requires at least 90/100 on every stage. Qualification carries forward from the source run, but the joint test always checks all six again.
+
+```powershell
+python -m trust_issues --rl --rl-dir rl_runs/curriculum --level 6
+```
+
 ## PPO fine-tuning
 
 ### Full network

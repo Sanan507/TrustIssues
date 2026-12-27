@@ -109,12 +109,16 @@ class Sampler(RLPolicy):
         return a
 
 
-def collect(level, seed, w, critic, rng):
+def collect(level, seed, w, critic, rng, *, lesson=None):
     random.seed(seed)
     game = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False), bot_enabled=True)
     game.game_state.begin_level(level)
     bot = Sampler(w, critic, rng)
     d = TrapDirector(level, game.game_state, game.audio, game.assets, random.Random(seed), rl_policy=bot)
+    if lesson is not None:
+        from .curriculum import place
+
+        lesson = place(d, lesson, rng)
     spawn = d.player.position
     climb = LandingReward(spawn) if level in (4, 6) else None
     best = 0.0
@@ -139,6 +143,8 @@ def collect(level, seed, w, critic, rng):
         if end:
             break
     gae(bot.steps)
+    if lesson is not None:
+        return bot.steps, win, lesson
     return bot.steps, win
 
 
@@ -238,7 +244,12 @@ def evaluate(level, w, seed, count):
     return sum(rollout(level, s, w, training=False)[2] for s in range(seed, seed + count))
 
 
-def run(root, source, rounds, episodes, full=False):
+def run(root, source, rounds, episodes, full=False, curriculum=False):
+    if curriculum:
+        from .curriculum import guard, lesson_checkpoint, train_batch
+
+        if not full or episodes < 4:
+            raise ValueError("Curriculum requires full PPO and at least four episodes")
     train_step = update
     if full:
         import torch
@@ -246,14 +257,19 @@ def run(root, source, rounds, episodes, full=False):
         from .full_ppo import update as train_step
 
         torch.set_num_threads(1)
-    initialize(root, source, full)
+    if curriculum:
+        from .curriculum import resume_from
+
+        resume_from(root, source)
+    else:
+        initialize(root, source, full)
     status = root / "progress.json"
     state = (
         json.loads(status.read_text())
         if status.exists()
         else dict(next_seed=6000000 if full else 4000000, passed={}, validation={}, full=full)
     )
-    if state.get("full", False) != full:
+    if state.get("full", False) != full or state.get("curriculum", False) != curriculum:
         raise ValueError("Incompatible training directory")
     if state.get("complete"):
         return
@@ -276,20 +292,30 @@ def run(root, source, rounds, episodes, full=False):
             started = perf_counter()
             if full or key in state["validation"] or level in (4, 6):
                 rng = random.Random(8000000 + level + 10 * r["trial"])
-                steps = []
-                wins = 0
-                for _ in range(episodes):
-                    seed = r["seed"] + r["episodes"] % 10000
-                    trajectory, win = collect(level, seed, r["weights"], r["critic"], rng)
-                    wins += win
-                    steps.extend(trajectory)
-                    r["episodes"] += 1
+                if curriculum and level in (4, 6):
+                    before = r["curriculum"]["lesson"]
+                    steps, report = train_batch(r, episodes, rng, collect)
+                    if lesson_checkpoint(root, r, before):
+                        # These trajectories came from the discarded policy.
+                        write(path, r)
+                        print(f"stage {level} {report} restored lesson checkpoint", flush=True)
+                        continue
+                else:
+                    steps = []
+                    wins = 0
+                    for _ in range(episodes):
+                        seed = r["seed"] + r["episodes"] % 10000
+                        trajectory, win = collect(level, seed, r["weights"], r["critic"], rng)
+                        wins += win
+                        steps.extend(trajectory)
+                        r["episodes"] += 1
+                    report = f"sampled {wins}/{episodes}"
                 train_step(r, steps, rng)
                 r["trial"] += 1
                 r["decisions"] += len(steps)
                 write(path, r)
                 print(
-                    f"stage {level} update {r['trial']} sampled {wins}/{episodes} decisions {len(steps)}"
+                    f"stage {level} update {r['trial']} {report} decisions {len(steps)}"
                     f" elapsed {perf_counter() - started:.2f}s",
                     flush=True,
                 )
@@ -303,6 +329,8 @@ def run(root, source, rounds, episodes, full=False):
                 flush=True,
             )
             best = state["validation"].get(key, {}).get("best", -1)
+            if curriculum and level in (4, 6) and guard(root, path, r, wins, best):
+                print(f"stage {level} restored best trial {r['curriculum']['restored_from']}", flush=True)
             if wins > best:
                 (root / "best").mkdir(exist_ok=True)
                 write(root / "best" / path.name, r)
@@ -333,7 +361,15 @@ def main():
     parser.add_argument("--episodes", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--until-target", action="store_true")
+    parser.add_argument(
+        "--curriculum", action="store_true", help="Continue a full PPO run with reverse starts"
+    )
     args = parser.parse_args()
+    if args.curriculum:
+        args.full_network = True
+        if args.warm_start == MODEL_DIR or args.episodes < 4:
+            parser.error("Use --warm-start with a full PPO run and at least four episodes")
+        args.output = args.output or Path("rl_runs/curriculum")
     if args.output is None:
         args.output = Path("rl_runs/full_ppo" if args.full_network else "rl_runs/ppo")
     if args.output.resolve() in (MODEL_DIR.resolve(), args.warm_start.resolve()):
@@ -346,6 +382,7 @@ def main():
         None if args.until_target else args.rounds,
         args.episodes,
         args.full_network,
+        args.curriculum,
     )
 
 

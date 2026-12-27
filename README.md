@@ -162,6 +162,19 @@ python -m trust_issues.diagnose --directory experiments/2026-12-27 --levels 6 --
 The original sensor looked 240 pixels right and 40 left. Stage 6 starts toward the left. The expanded controller reads **240 pixels in each direction** and tracks spikes on both sides. A 32-unit layer and a 16-unit layer adjust the original network’s action scores. On stages 4 and 6, height earns points only after three consecutive supported ticks.
 
 <details open>
+<summary>Practise the climbs with reverse curriculum learning</summary>
+
+Start from a stopped full-network PPO run with six checkpoints and a progress file. Levels 4 and 6 begin near the exit and work back toward the original spawn. The other levels keep their ordinary training or qualification status.
+
+```powershell
+python -m trust_issues.ppo --curriculum --warm-start rl_runs/full_ppo --output rl_runs/curriculum --until-target
+```
+
+The log separates **focus** (the current lesson) from **original** (practice from spawn). Only independent full-level validation and test runs count toward the target. [Lesson schedule and checkpoint recovery](docs/experiments.md#reverse-curriculum)
+
+</details>
+
+<details>
 <summary>Fine-tune the existing bot with PPO</summary>
 
 Use PyTorch to tune every layer of the standalone bot. Start from a folder containing six saved policies. If you have no local run yet, omit `--warm-start rl_runs/ppo/best` to start from the bundled policies.
