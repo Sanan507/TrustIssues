@@ -329,7 +329,18 @@ def run(root, source, rounds, episodes, full=False, curriculum=False):
                 flush=True,
             )
             best = state["validation"].get(key, {}).get("best", -1)
-            if curriculum and level in (4, 6) and guard(root, path, r, wins, best):
+            if (
+                curriculum
+                and level in (4, 6)
+                and guard(
+                    root,
+                    path,
+                    r,
+                    wins,
+                    best,
+                    compare=lambda weights, lvl=level, start=seed: evaluate(lvl, weights, start, 20),
+                )
+            ):
                 print(f"stage {level} restored best trial {r['curriculum']['restored_from']}", flush=True)
             if wins > best:
                 (root / "best").mkdir(exist_ok=True)

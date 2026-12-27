@@ -18,6 +18,8 @@ def test_review_and_promotion():
     c.adjust(state, [(3, False)] * 4)
     assert state["lesson"] == 4
     c.adjust(state, [(4, False)] * 15)
+    assert state["lesson"] == 4 and state["short"]
+    c.adjust(state, [(4, False)] * 15)
     assert state["lesson"] == 3
     c.adjust(state, [(3, True)] * 8 + [(3, False)] * 7)
     assert state["lesson"] == 3
@@ -60,8 +62,10 @@ def test_restore_and_resume(tmp_path):
     path = root / "stage4.json"
     r = json.loads(path.read_text())
     r.update(moments={}, critic=[], weights=[], trial=15, episodes=120)
-    assert not c.guard(root, path, r, 2, 4)
-    assert c.guard(root, path, r, 1, 4)
+    assert not c.guard(root, path, r, 2, 4, compare=lambda w: 0)
+    assert not c.guard(root, path, r, 1, 4, compare=lambda w: 1)
+    assert not c.guard(root, path, r, 1, 4, compare=lambda w: 3)
+    assert c.guard(root, path, r, 1, 4, compare=lambda w: 3)
     assert r["moments"] == {"a": 3} and r["weights"] and r["critic"]
     assert r["trial"] == 15 and r["episodes"] == 120
     c.resume_from(root, source)
@@ -86,3 +90,28 @@ def test_blocked_start_falls_back():
     )
     assert c.place(d, 0, random.Random(2)) == c.FULL
     assert d.player.position == spawn
+
+
+def test_short_approach_retries_normal_before_advancing(tmp_path):
+    r = {
+        "curriculum": {"lesson": 4, "short": True},
+        "level": 6,
+        "seed": 100,
+        "episodes": 0,
+        "weights": [],
+        "critic": [],
+    }
+    seen = []
+
+    def collect(*args, lesson):
+        seen.append(lesson)
+        return [], True, lesson
+
+    for _ in range(3):
+        c.train_batch(r, 8, random.Random(10), collect)
+    assert seen.count(c.SHORT) == 15 and seen.count(c.FULL) == 3
+    assert r["curriculum"]["lesson"] == 4 and not r["curriculum"]["short"]
+    c.adjust(r["curriculum"], [(4, True)] * 15)
+    assert r["curriculum"]["lesson"] == 5
+    r["curriculum"]["lesson"] = 3
+    assert not c.lesson_checkpoint(tmp_path, r, 4)

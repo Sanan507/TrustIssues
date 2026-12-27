@@ -26,7 +26,13 @@ Only stages 4 and 6 use training-only starting positions. Their maps mirror one 
 
 In a default batch, five attempts practise the current lesson, two revisit earlier lessons and one starts at the original spawn. Lesson 0 uses seven focused attempts because it has no earlier lesson. At lesson 9 the focused attempts also start from spawn.
 
-At a batch boundary after at least 15 focused attempts, 70% or more clears advances one lesson. Below 20% moves practice back one lesson. Other results repeat the lesson. The two stages advance independently. The trainer stores the pre-update model on promotion. When it steps back, it restores that lesson checkpoint and discards the batch collected under the previous policy. Two consecutive full validation scores below the best trigger restoration of the best full-stage weights, critic and optimizer. Episode counters keep advancing.
+After at least 15 focused attempts, each stage advances at 70% clears or higher and steps back below 20%. Reviews and blocked starts do not count toward this decision.
+
+Lesson 4 adds an intermediate step. Below 20%, practice moves closer to the ledge on the same platform. Look for `approach short` in the log. Clearing 70% there unlocks another try from the normal distance. Only the normal approach can unlock lesson 5. Below 20% on the short approach, the agent reviews lesson 3 with its current weights and optimizer intact.
+
+The trainer saves the model that earned each promotion. Other demotions restore a saved checkpoint when available and discard the batch collected under the replaced policy. If lesson 3 itself regresses, the trainer prefers the last model that passed it.
+
+After two consecutive full-stage scores below the historical best, the trainer runs the saved model on the same 20 layouts as the current one. It restores the saved weights, critic and optimizer only if the saved model clears more layouts. Episode counters keep advancing.
 
 ### Measuring transfer
 
@@ -115,7 +121,7 @@ python -m trust_issues.diagnose --directory rl_runs/vision --levels 4 6 --seed 7
 python -m trust_issues --level 6 --rl --rl-dir rl_runs/vision
 ```
 
-## Original standalone controller
+## Standalone reinforcement learning
 
 The remaining experiments predate the expanded controller.
 

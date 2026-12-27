@@ -18,15 +18,16 @@ BANDS = (
     (680, 800, 600),
 )
 FULL = len(BANDS)
+SHORT = FULL + 1  # Additional approach to the overhead jump, outside the numbered sequence.
 
 
 def place(d, lesson, rng):
     """Try clear, supported starts. Fall back to the untouched real spawn."""
     if lesson == FULL:
         return FULL
-    if d.level_number not in (4, 6) or not 0 <= lesson < FULL:
+    if d.level_number not in (4, 6) or not 0 <= lesson <= SHORT:
         raise ValueError("Invalid climb or lesson")
-    left, right, y = BANDS[lesson]
+    left, right, y = (410, 450, 360) if lesson == SHORT else BANDS[lesson]
     choices = list(range(left, right + 1, 10))
     rng.shuffle(choices)
     solids = d._collect_solid_rects()
@@ -71,7 +72,14 @@ def adjust(state, outcomes):
     if len(history) < 15:
         return
     rate = sum(history) / len(history)
-    if rate >= 0.70 and current < FULL:
+    if current == 4 and state.get("short"):
+        if rate >= 0.70:
+            state["short"] = False
+        elif rate < 0.20:
+            state["lesson"] = 3
+    elif current == 4 and rate < 0.20:
+        state["short"] = True
+    elif rate >= 0.70 and current < FULL:
         state["lesson"] += 1
     elif rate < 0.20 and current > 0:
         state["lesson"] -= 1
@@ -83,11 +91,14 @@ def train_batch(r, count, rng, collect):
     lesson = state["lesson"]
     steps = []
     outcomes = []
+    short = lesson == 4 and state.get("short", False)
     for requested in schedule(lesson, count, rng):
+        if short and requested == 4:
+            requested = SHORT
         seed = r["seed"] + r["episodes"] % 10000
         trajectory, win, actual = collect(r["level"], seed, r["weights"], r["critic"], rng, lesson=requested)
         steps.extend(trajectory)
-        outcomes.append((actual, win))
+        outcomes.append((4 if actual == SHORT else actual, win))
         r["episodes"] += 1
     adjust(state, outcomes)
 
@@ -96,6 +107,8 @@ def train_batch(r, count, rng, collect):
         return f"{sum(subset)}/{len(subset)}"
 
     line = f"lesson {lesson}/{FULL} focus {summary(lesson)} original {summary(FULL)} next {state['lesson']}"
+    if lesson == 4:
+        line += " approach short" if short else " approach normal"
     return steps, line
 
 
@@ -119,13 +132,19 @@ def lesson_checkpoint(root, r, before):
     if after > before:
         write(checkpoint, r)
         return False
+    # A hard new lesson alone is not evidence that the previous skill was lost.
+    # Keep the current weights and only restore if the easier lesson itself regresses.
+    if after == 3 and before == 4:
+        return False
+    if before == 3 and (directory / f"stage{r['level']}-lesson3.json").exists():
+        checkpoint = directory / f"stage{r['level']}-lesson3.json"
     if checkpoint.exists():
         restore(r, checkpoint)
         return True
     return False
 
 
-def guard(root, path, r, wins, best):
+def guard(root, path, r, wins, best, *, compare):
     """Roll back parameters and optimizer together after two clear regressions."""
     state = r["curriculum"]
     previous = root / "best" / path.name
@@ -135,8 +154,13 @@ def guard(root, path, r, wins, best):
         state["drops"] = state.get("drops", 0) + 1
     restored = False
     if state["drops"] >= 2 and previous.exists():
-        restore(r, previous)
-        restored = True
+        # Compare both policies on the very same layouts before replacing weights.
+        old_wins = compare(json.loads(previous.read_text())["weights"])
+        state["drops"] = 0
+        state["paired_best"] = old_wins
+        if old_wins > wins:
+            restore(r, previous)
+            restored = True
     write(path, r)
     return restored
 
