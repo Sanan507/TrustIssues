@@ -57,6 +57,8 @@ class TrapDirector:
         audio: AudioManager,
         assets: AssetManager,
         rng: random.Random | None = None,
+        *,
+        rl_policy=None,
     ) -> None:
         self.level_number = level_number
         self.game_state = game_state
@@ -245,7 +247,8 @@ class TrapDirector:
         self._ensure_trap_pools()
 
         self.predictor = PlayerPredictor()
-        self.bot_player = BotPlayer()
+        self.rl_policy = rl_policy
+        self.bot_player = BotPlayer() if rl_policy is None else rl_policy
         self.verified_path_points: list[Vec2] = []
         self._verified_inverted_path_points: list[Vec2] = []
         self._bot_repath_cd: float = 0.0
@@ -441,7 +444,8 @@ class TrapDirector:
         if not enabled:
             self.player.set_bot_input(0.0, False, False, False)
         if enabled:
-            self.bot_player.set_path(self.verified_path_points)
+            if self.rl_policy is None:
+                self.bot_player.set_path(self.verified_path_points)
             self.bot_player.reset()
             self.game_state.post_agent_feed("Bot Player", "Autonomous test runner ENGAGED!", (71, 224, 250))
         else:
@@ -1032,7 +1036,8 @@ class TrapDirector:
         self._verified_inverted_path_points = list(path_res.get("inverted_path_points", []))
         self._last_verify_ms = float(path_res["elapsed_ms"])
         self.predictor.reset(self.player.position)
-        self.bot_player.set_path(self.verified_path_points)
+        if self.rl_policy is None:
+            self.bot_player.set_path(self.verified_path_points)
         self.bot_player.reset()
 
         self.game_state.last_plan_signatures[self.level_number] = "%d|%s|%s|%s" % (
@@ -2618,7 +2623,7 @@ class TrapDirector:
         # Bot controls
         if self.game_state.bot_player_enabled and not self.player.is_dead and not self.player.is_locked:
             self.player.bot_controlled = True
-            if self.bot_player.needs_repath:
+            if self.rl_policy is None and self.bot_player.needs_repath:
                 self._repath_bot_from_current(force=False)
             target = next(
                 (p for p in self.exit_portals if p.is_inverted == (self.player.gravity_dir < 0)),
@@ -3104,7 +3109,7 @@ class TrapDirector:
                     self._coord_approved += 1
                     self._path_verified = True
                     self.verified_path_points = list(verify["path_points"])
-                    if self.game_state.bot_player_enabled:
+                    if self.game_state.bot_player_enabled and self.rl_policy is None:
                         self.bot_player.set_path(self.verified_path_points, current_pos=self.player.position)
                     st.request_config(mcts_res)
                     self._notify_agent_taunt(AgentType.WALL, "surprise", st.position)
@@ -3267,6 +3272,8 @@ class TrapDirector:
         self._schedule(1.27, _hide)
 
     def _repath_bot_from_current(self, force: bool = False) -> None:
+        if self.rl_policy is not None:
+            return
         if not force and self._bot_repath_cd > 0.0:
             return
         self._bot_repath_cd = 0.65

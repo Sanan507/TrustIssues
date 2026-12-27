@@ -25,7 +25,7 @@ trust-issues = "trust_issues.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"trust_issues.ai" = ["runner.json"]
+"trust_issues.ai" = ["runner.json", "policies/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

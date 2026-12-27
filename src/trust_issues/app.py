@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from pathlib import Path
 
 import pygame
 
@@ -52,9 +53,13 @@ class TrustIssuesApp:
         bot_enabled: bool = False,
         storage: LocalStorage | None = None,
         neural_bot: bool = False,
+        rl_bot: bool = False,
+        rl_directory: Path | None = None,
     ) -> None:
         self.headless = headless
         self.neural_bot = neural_bot
+        self.rl_bot = rl_bot
+        self.rl_directory = rl_directory
         self.is_fullscreen: bool = False
         if not headless:
             _enable_windows_dpi_awareness()
@@ -142,7 +147,7 @@ class TrustIssuesApp:
         self._latched_dash_pressed: bool = False
 
         self.game_state.on_bot_toggled.append(self._sync_bot)
-        if bot_enabled or neural_bot:
+        if bot_enabled or neural_bot or rl_bot:
             self.game_state.set_bot_player_enabled(True)
         if start_level is not None:
             self._start_level_from_select(start_level)
@@ -317,8 +322,13 @@ class TrustIssuesApp:
             self.game_state.stage_intro_pending = True
             if self.hud is not None:
                 self.hud.cleanup()
-            self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets)
-            if self.neural_bot and lvl in (1, 2, 3):
+            policy = None
+            if self.rl_bot:
+                from .ai.rl_policy import MODEL_DIR, RLPolicy
+
+                policy = RLPolicy.load(lvl, self.rl_directory or MODEL_DIR)
+            self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets, rl_policy=policy)
+            if not self.rl_bot and self.neural_bot and lvl in (1, 2, 3):
                 from .ai.neural import NeuralRunner
 
                 NeuralRunner.load().attach(self.director)
