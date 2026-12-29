@@ -37,11 +37,12 @@ class LandingReward:
         return self.best
 
 
-def rollout(level, seed, weights, *, training=True, trace=None, audit=None):
+def rollout(level, seed, weights, *, training=True, trace=None, audit=None, controls=None, policy=None):
     random.seed(seed)
     game = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False), bot_enabled=True)
     game.game_state.begin_level(level)
-    policy = RLPolicy(weights, trace=trace)
+    if policy is None:
+        policy = RLPolicy(weights, trace=trace, **(controls or {}))
     d = TrapDirector(level, game.game_state, game.audio, game.assets, random.Random(seed), rl_policy=policy)
     spawn = d.player.position
     if audit is not None:

@@ -11,6 +11,7 @@ import pygame
 
 from .ai import AdaptiveAIBrain, BotPlayer, LevelSolvabilityChecker, PlayerPredictor
 from .ai.adaptive_ai_brain import RECENT_PLAN_HISTORY_CAP
+from .ai.opponent import Opponent
 from .ai.trap_team import Observation, TrapTeam
 from .config import COLS, ROWS, TILE_SIZE, VIEWPORT_H, VIEWPORT_W
 from .entities import (
@@ -34,6 +35,7 @@ from .stage_themes import (
     get_stage_theme,
     render_antigravity_cues,
 )
+from .taunts import Banter, LineDeck
 from .vault_fx import VaultEffects
 from .vault_stone import draw_arena
 
@@ -101,7 +103,7 @@ class TrapDirector:
         self.player._facing = initial_facing
         self.player.on_died.append(self._on_player_died)
         self._attach_player_particle_callbacks()
-        self.vault_fx = None if assets.headless else VaultEffects(game_state)
+        self.vault_fx = None if assets.headless else VaultEffects()
 
         self.exit_portals: list[ExitPortal] = []
         self._goal_positions: list[Vec2] = []
@@ -137,6 +139,10 @@ class TrapDirector:
             )
             self.agents.append(ag)
 
+        if not hasattr(game_state, "taunt_deck"):
+            game_state.taunt_deck = LineDeck()
+        self.banter = Banter(self.agents, game_state.taunt_deck)
+        self._rewind_line = None
         self.helper_npcs: list[HelperNPC] = []
         for n in data.get("helper_npcs", []):
             npc = HelperNPC(
@@ -442,6 +448,9 @@ class TrapDirector:
             self.stairs.append(st)
 
     def on_bot_player_toggled(self, enabled: bool) -> None:
+        if enabled and hasattr(self, "team"):
+            # Never mix a demonstration into the human response model.
+            self.team.opponent = None
         self.player.bot_controlled = enabled
         if not enabled:
             self.player.set_bot_input(0.0, False, False, False)
@@ -479,9 +488,12 @@ class TrapDirector:
             on_dash.append(self._on_player_dash_fx)
 
     def _on_player_jump_fx(self, pos: Vec2, g_dir: int) -> None:
+        self.banter.jump(pos, g_dir)
         self.team.observe("jumps", pos)
+        if self.team.opponent:
+            self.team.opponent.respond("jump", self._sim_time)
         if self.vault_fx:
-            self.vault_fx.jump(pos, g_dir)
+            self.vault_fx.jump(pos, g_dir, self.player.velocity.x)
         if self.particles is not None:
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=6)
 
@@ -494,7 +506,10 @@ class TrapDirector:
             self.particles.emit_dust(pos, gravity_dir=g_dir, count=count)
 
     def _on_player_dash_fx(self, pos: Vec2, direction: int) -> None:
+        self.banter.dash_until = self._sim_time + 0.2
         self.team.observe("dashes", pos)
+        if self.team.opponent:
+            self.team.opponent.respond("dash", self._sim_time)
         if self.vault_fx:
             self.vault_fx.start_dash(pos, direction, self.player.gravity_dir)
         if self.particles is not None:
@@ -590,6 +605,11 @@ class TrapDirector:
             prev_strat_idx = int(prev_sig.split("|")[0])
         strat_choices = [i for i in range(len(strategies)) if i != prev_strat_idx]
         chosen_strat = self.rng.choice(strat_choices)
+        opponent = None
+        if not self.assets.headless and self.rl_policy is None and not self.game_state.bot_player_enabled:
+            previous = self.game_state.ai_memory.get(str(self.level_number), {})
+            opponent = Opponent(previous.get("opponent"))
+            chosen_strat = opponent.choose(strat_choices, chosen_strat)
         self._tactic_profile = chosen_strat % 3
         self._strategy_name = strategies[chosen_strat]
 
@@ -898,6 +918,7 @@ class TrapDirector:
         self._apply_verified_plan(
             hole_picks, wall_picks, spike_picks, from_respawn, chosen_strat, rejected_count
         )
+        self.team.opponent = opponent
 
     def _apply_verified_plan(
         self,
@@ -1085,7 +1106,7 @@ class TrapDirector:
             AgentType.WALL: dyn_walls[: len(wall_picks)],
             AgentType.SPIKE: dyn_spikes[: len(spike_picks)],
         }
-        self._relocate_agents_to_plan(hole_picks, wall_picks, spike_picks, from_respawn)
+        self._relocate_agents_to_plan(hole_picks, wall_picks, spike_picks)
 
         if self.tactic_announcement:
             arm_name = self._active_spike_arm.get("name", "Ambush")
@@ -1925,25 +1946,20 @@ class TrapDirector:
         hole_picks: list[dict[str, Any]],
         wall_picks: list[dict[str, Any]],
         spike_picks: list[dict[str, Any]],
-        from_respawn: bool,
     ) -> None:
         placed_positions: list[Vec2] = []
         for ag in self.agents:
             target = Vec2(self.rng.uniform(240.0, 920.0), self.rng.uniform(205.0, 295.0))
-            callout = "Relocating!"
             if ag.agent_type == AgentType.HOLE and hole_picks:
                 p: Vec2 = hole_picks[0]["pos"]
                 target = Vec2(p.x, clamp(p.y - 165.0, 198.0, 440.0))
-                callout = f"Pit @ col {hole_picks[0]['col']}!"
             elif ag.agent_type == AgentType.WALL and wall_picks:
                 p = wall_picks[0]["pos"]
                 target = Vec2(p.x, clamp(p.y - 155.0, 198.0, 440.0))
-                callout = f"Wall @ col {wall_picks[0]['col']}!"
             elif ag.agent_type == AgentType.SPIKE and spike_picks:
                 p = spike_picks[0]["pos"]
                 y_off = 125.0 if spike_picks[0]["dir"] == 1 else -150.0
                 target = Vec2(p.x, clamp(p.y + y_off, 198.0, 440.0))
-                callout = f"Spikes @ col {spike_picks[0]['col']}!"
 
             for _ in range(6):
                 for other in placed_positions:
@@ -1955,10 +1971,7 @@ class TrapDirector:
                             target = Vec2(clamp(target.x + shift, 125.0, 1140.0), target.y)
             placed_positions.append(target)
 
-            if from_respawn:
-                ag.relocate_to(target, "", 1.50)
-            else:
-                ag.relocate_to(target, callout, 1.55)
+            ag.relocate_to(target)
 
     # ------------------------------------------------------------------
     # CANDIDATE SCANNING & SCORING HELPERS
@@ -2595,6 +2608,9 @@ class TrapDirector:
         self._gravity_cooldown = max(0.0, self._gravity_cooldown - delta)
         self._bot_repath_cd = max(0.0, self._bot_repath_cd - delta)
 
+        if self.vault_fx:
+            self.vault_fx.update(delta, self.walls, self.floors)
+
         # Update dynamic visuals/timers on all traps & actors
         for sp in self.spikes:
             sp.update(delta)
@@ -2665,9 +2681,6 @@ class TrapDirector:
             self.player.bot_controlled = False
             self.player.set_bot_input(0.0, False, False, False)
 
-        if self.vault_fx:
-            self.vault_fx.update(delta, self.walls, self.floors)
-
         self.player.physics_step(
             delta,
             move_input,
@@ -2677,6 +2690,8 @@ class TrapDirector:
             solids,
         )
 
+        if self.vault_fx:
+            self.vault_fx.track(self.player)
         p_aabb = self.player.aabb
         for fl in self.floors:
             fl.update(delta, None if self.player.is_dead or self.player.is_locked else p_aabb)
@@ -2703,6 +2718,17 @@ class TrapDirector:
                 self.player.die("spike")
                 return
 
+        if (
+            not (self.assets.headless and self.game_state.bot_player_enabled)
+            and self._rewind_lock <= 0
+            and not self.game_state.stage_intro_active
+        ):
+            self.banter.observe(
+                self.player, self._sim_time, delta,
+                self.player._bot_move if self.player.bot_controlled else move_input,
+                solids, self.spikes, self.walls,
+            )
+
         # Golden Gear pickup
         for gear in self.golden_gears:
             if gear.check_pickup(p_aabb, self.player.is_dead, self.player.is_locked):
@@ -2711,6 +2737,9 @@ class TrapDirector:
                 if self.vault_fx:
                     self.vault_fx.collect(gear)
                 self.trigger_feedback("medium")
+                nearby = self._find_nearest_agent(self.player.position, None)
+                if nearby:
+                    self.banter.say("gear", self._sim_time, nearby.agent_type)
 
         # Exit Portal check
         for portal in self.exit_portals:
@@ -3014,7 +3043,7 @@ class TrapDirector:
                     False,
                 )
                 self._dyn_spike_plans[id(best_trap)] = new_cand
-                self._notify_agent_taunt(AgentType.SPIKE, "surprise", new_cand["pos"])
+                self._move_agent_to_trap(AgentType.SPIKE, new_cand["pos"])
             elif best_kind == "wall":
                 ga_range_mult = float(self._active_wall_genome.get("range_mult", 1.0))
                 ga_tel_scale = float(self._active_wall_genome.get("telegraph_scale", 1.0))
@@ -3033,7 +3062,7 @@ class TrapDirector:
                     0.0,
                 )
                 self._dyn_wall_plans[id(best_trap)] = new_cand
-                self._notify_agent_taunt(AgentType.WALL, "surprise", new_cand["pos"])
+                self._move_agent_to_trap(AgentType.WALL, new_cand["pos"])
             else:
                 depth = 1
                 if new_cand.get("carve", False):
@@ -3062,7 +3091,7 @@ class TrapDirector:
                     depth,
                 )
                 self._dyn_floor_plans[id(best_trap)] = new_cand
-                self._notify_agent_taunt(AgentType.HOLE, "surprise", new_cand["pos"])
+                self._move_agent_to_trap(AgentType.HOLE, new_cand["pos"])
 
             self._sync_active_plans()
             self._recent_reloc_cols.append(int(new_cand["col"]))
@@ -3130,7 +3159,7 @@ class TrapDirector:
                     if self.game_state.bot_player_enabled and self.rl_policy is None:
                         self.bot_player.set_path(self.verified_path_points, current_pos=self.player.position)
                     st.request_config(mcts_res)
-                    self._notify_agent_taunt(AgentType.WALL, "surprise", st.position)
+                    self._move_agent_to_trap(AgentType.WALL, st.position)
                 else:
                     self._coord_vetoed += 1
 
@@ -3161,7 +3190,7 @@ class TrapDirector:
             return
         self.team.commit(self._sim_time, bid)
         agent = AgentType[bid.kind.upper()]
-        self._notify_agent_taunt(agent, "combo" if bid.partner else "trap", bid.trap.position)
+        self._move_agent_to_trap(agent, bid.trap.position)
         if bid.partner or self.gravity_on_laugh:
             self._maybe_laugh_and_flip(False)
 
@@ -3182,15 +3211,27 @@ class TrapDirector:
 
     def _on_floor_step_triggered(self, fl: TrapFloor) -> None:
         if not self.player.is_dead:
-            self._notify_agent_taunt(AgentType.HOLE, "trap", fl.position)
+            self._move_agent_to_trap(AgentType.HOLE, fl.position)
 
     def _on_portal_dodged(self, portal: ExitPortal) -> None:
         nearest = self._find_nearest_agent(portal.position, None)
         if nearest is not None and not nearest.is_confused:
-            nearest.taunt_trap("surprise", True, 1.75)
+            self.banter.say("portal", self._sim_time, nearest.agent_type, urgent=True)
+
+    def _finish_team(self, *, cleared: bool) -> None:
+        hit = self.team.finish(self._sim_time, None if cleared else self._death_source)
+        opponent = self.team.opponent
+        self.team.opponent = None
+        if opponent and opponent.engaged and not self.game_state.bot_player_enabled:
+            level = self.game_state.ai_memory.get(str(self.level_number))
+            if level is not None:
+                level["opponent"] = opponent.finish(self._sim_time, hit, cleared)
 
     def _on_portal_cleared(self, portal: ExitPortal) -> None:
-        self.team.finish(self._sim_time)
+        nearby = self._find_nearest_agent(portal.position, None)
+        if nearby:
+            self.banter.say("clear", self._sim_time, nearby.agent_type, urgent=True)
+        self._finish_team(cleared=True)
         self.last_cleared_portal_pos = portal.position
         if self.vault_fx:
             self.vault_fx.clear = (portal.position.x, portal.position.y, -1 if portal.is_inverted else 1)
@@ -3200,9 +3241,7 @@ class TrapDirector:
         for cb in self.on_level_cleared:
             cb()
 
-    def _notify_agent_taunt(
-        self, a_type: AgentType, category: str, action_pos: Vec2 = Vec2(0.0, 0.0)
-    ) -> None:
+    def _move_agent_to_trap(self, a_type: AgentType, action_pos: Vec2) -> None:
         for ag in self.agents:
             if ag.agent_type == a_type and not ag.is_confused:
                 if action_pos != Vec2(0.0, 0.0):
@@ -3222,7 +3261,7 @@ class TrapDirector:
                                 shift = 165.0 if target.x < 920.0 else -165.0
                                 target = Vec2(clamp(target.x + shift, 115.0, 1165.0), target.y)
                     ag.relocate_to(target, "", 1.50)
-                ag.taunt_trap(category, False, 1.65)
+                ag.mark_trap_action()
 
     def _find_agent_by_type(self, a_type: AgentType) -> TrapAgent | None:
         for ag in self.agents:
@@ -3257,10 +3296,11 @@ class TrapDirector:
         chosen = self.rng.choice(pool)
         if self.gravity_on_laugh and self._gravity_cooldown <= 0.0 and not self.player.is_dead:
             self._gravity_cooldown = 3.1
-            chosen.laugh_gravity_flip()
+            self.banter.say("gravity", self._sim_time, chosen.agent_type, urgent=True)
+            self.audio.play_sfx("laugh", 0.08, -1.5)
             self._trigger_gravity_flip(chosen.agent_name)
         else:
-            chosen.laugh("", True)
+            self.audio.play_sfx("laugh", 0.08, -2.0)
 
     def _trigger_gravity_flip(self, agent_label: str) -> None:
         self._grav_banner_text = f"{agent_label.upper()} LAUGHED — GRAVITY FLIPPING!"
@@ -3326,7 +3366,7 @@ class TrapDirector:
                 wl for wl in self.walls if wl.visible and wl.state in ("MOVING", "MOVING_HOME")
                 and wl.solid_rect.grow(4).intersects(self.player.aabb)
             ), None)
-        self.team.finish(self._sim_time, self._death_source)
+        self._finish_team(cleared=False)
         self.game_state.record_death()
         self.game_state.clear_temp_gears()
 
@@ -3351,43 +3391,17 @@ class TrapDirector:
         self.trigger_feedback("large")
         if reason == "pit" and self.vault_fx:
             self.vault_fx.pit = (self.player.position.x, 1 if self.player.position.y > 0 else -1)
-        if reason == "pit":
-            self.game_state.post_agent_feed("Hole Agent", "Watch that bottomless drop!", (245, 158, 51))
-        else:
-            self.game_state.post_agent_feed(
-                "Spike Agent", "Haha! Timing logged! ...Wait, rewind?!", (242, 92, 79)
-            )
-
-        if self.agents:
-            responsible: TrapAgent | None = None
-            if reason == "spike":
-                responsible = self._find_agent_by_type(AgentType.SPIKE)
-            elif reason == "wall":
-                responsible = self._find_agent_by_type(AgentType.WALL)
-            elif reason == "pit":
-                for wl in self.walls:
-                    if (
-                        wl.visible
-                        and wl.state != "IDLE"
-                        and wl.position.distance_to(self.player.position) < 120.0
-                    ):
-                        responsible = self._find_agent_by_type(AgentType.WALL)
-                        break
-                if responsible is None:
-                    responsible = self._find_agent_by_type(AgentType.HOLE)
-            if responsible is None:
-                responsible = self._find_nearest_agent(self.player.position, None) or self.rng.choice(
-                    self.agents
-                )
-
-            responsible.laugh_on_kill(False)
-            buddy = self._find_nearest_agent(self.player.position, responsible)
-            if buddy is not None and buddy.position.distance_to(self.player.position) < 235.0:
-                buddy.taunt_trap("surprise", False, 1.55)
+        kind = {"pit": AgentType.HOLE, "wall": AgentType.WALL, "spike": AgentType.SPIKE}.get(reason)
+        responsible = self._find_agent_by_type(kind) or self._find_nearest_agent(self.player.position, None)
+        if responsible:
+            line = self.banter.death(reason, self._sim_time, responsible)
+            self._rewind_line = (responsible, line)
+            self.game_state.post_agent_feed(responsible.agent_name, line, responsible.get_accent_color())
 
         def _do_respawn() -> None:
             if self.vault_fx:
                 self.vault_fx.reset()
+            self.banter.reset_attempt()
             self.player.respawn()
             self.game_state.attempt_count += 1
             self.plan_collective_ambush(True)
@@ -3409,6 +3423,12 @@ class TrapDirector:
             self.audio.play_sfx("rewind", 0.03)
         for ag in self.agents:
             ag.enter_rewind_confusion(1.65)
+            if self._rewind_line:
+                ag.speech_bubble.hide_immediate()
+        if self._rewind_line:
+            speaker, line = self._rewind_line
+            speaker.show_callout(line, 1.85, True, True)
+            self._rewind_line = None
         for sp in self.spikes:
             if sp.visible:
                 sp.rewind_reset()
@@ -3667,16 +3687,17 @@ class TrapDirector:
         for portal in self.exit_portals:
             portal.render(target, self.assets)
         for gear in self.golden_gears:
-            gear.render(target, self.assets)
+            if not self.vault_fx or not gear.collected:
+                gear.render(target, self.assets)
         for npc in self.helper_npcs:
             npc.render(target, self.assets)
 
         if self.vault_fx:
-            self.vault_fx.render(target, self.player, self.golden_gears, self.exit_portals)
-        self.player.render(target, self.assets)
+            self.vault_fx.render(target, self)
+        self.player.render(target, self.assets, ghosts=self.vault_fx is None)
 
         if self.particles is not None:
-            self.particles.render(target)
+            self.particles.render(target, bursts=self.vault_fx is None or self.player.is_dead)
 
         for ag in self.agents:
             ag.render(target, self.assets)

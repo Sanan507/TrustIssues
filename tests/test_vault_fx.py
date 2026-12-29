@@ -18,14 +18,14 @@ def trace(level, enable):
     director = TrapDirector(level, app.game_state, app.audio, app.assets, random.Random(103))
     assert director.vault_fx is None
     if enable:
-        director.vault_fx = VaultEffects(app.game_state)
+        director.vault_fx = VaultEffects()
     player = director.player
     target = pygame.Surface((1280, 720))
     states = []
     for tick in range(215):
         director.step(1 / 60, -1 if level == 6 else 1, tick in (31, 74, 121, 165), False, tick in (46, 133))
         if enable and tick in (32, 52, 78, 114, 142, 194):
-            director.vault_fx.render(target, player, director.golden_gears, director.exit_portals)
+            director.vault_fx.render(target, director)
         states.append(
             (
                 player.position,
@@ -53,16 +53,16 @@ def test_effects_preserve_simulation(level):
 
 
 def test_transition_effects():
-    app = TrustIssuesApp(headless=True, storage=LocalStorage(persist=False))
-    fx = VaultEffects(app.game_state)
+    fx = VaultEffects()
     target = pygame.Surface((1280, 720))
     fx.pit = (260, 1)
     fx.pit_frame(target, 0.18)
-    assert target.get_at((260, 709)).r > 0
+    target.set_colorkey("black")
+    assert target.get_bounding_rect().width > 0
     fx.reset()
     target.fill("black")
     fx.pit_frame(target, 0.18)
-    assert target.get_at((260, 709)).r == 0
+    assert target.get_bounding_rect().width == 0
     fx.clear = (1100, 80, -1)
     fx.exit_frame(target, 0.22)
     assert target.get_at((1100, 107)).g > 0

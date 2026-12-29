@@ -244,7 +244,9 @@ def evaluate(level, w, seed, count):
     return sum(rollout(level, s, w, training=False)[2] for s in range(seed, seed + count))
 
 
-def run(root, source, rounds, episodes, full=False, curriculum=False):
+def run(root, source, rounds, episodes, full=False, curriculum=False, mixed=False):
+    if mixed and not curriculum:
+        raise ValueError("Mixed practice requires curriculum training")
     if curriculum:
         from .curriculum import guard, lesson_checkpoint, train_batch
 
@@ -294,7 +296,10 @@ def run(root, source, rounds, episodes, full=False, curriculum=False):
                 rng = random.Random(8000000 + level + 10 * r["trial"])
                 if curriculum and level in (4, 6):
                     before = r["curriculum"]["lesson"]
-                    steps, report = train_batch(r, episodes, rng, collect)
+                    practice = r["curriculum"]
+                    if mixed and not practice.get("mixed"):
+                        practice.update(mixed=True, history=[], drops=0)
+                    steps, report = train_batch(r, episodes, rng, collect, mixed=practice.get("mixed", False))
                     if lesson_checkpoint(root, r, before):
                         # These trajectories came from the discarded policy.
                         write(path, r)
@@ -375,7 +380,10 @@ def main():
     parser.add_argument(
         "--curriculum", action="store_true", help="Continue a full PPO run with reverse starts"
     )
+    parser.add_argument("--mixed", action="store_true", help="Enable persistent mixed starts for climbs")
     args = parser.parse_args()
+    if args.mixed and not args.curriculum:
+        parser.error("--mixed requires --curriculum")
     if args.curriculum:
         args.full_network = True
         if args.warm_start == MODEL_DIR or args.episodes < 4:
@@ -394,6 +402,7 @@ def main():
         args.episodes,
         args.full_network,
         args.curriculum,
+        args.mixed,
     )
 
 

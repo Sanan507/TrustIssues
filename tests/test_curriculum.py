@@ -8,6 +8,33 @@ from trust_issues import ppo
 from trust_issues.ai.motion_planner import MotionPlanner
 
 
+def test_mixed_practice_keeps_real_starts_and_focus_separate():
+    r = dict(curriculum=dict(lesson=4, short=True), level=4, seed=100, episodes=0, weights=[], critic=[])
+    seen = []
+
+    def collect(*args, lesson):
+        seen.append(lesson)
+        return [], lesson != c.SHORT, lesson
+
+    c.train_batch(r, 8, random.Random(10), collect, mixed=True)
+    assert seen.count(c.FULL) == 4 and seen.count(c.SHORT) == 2
+    assert sum(5 <= k < c.FULL for k in seen) == 1
+    assert sum(k < 4 for k in seen) == 1
+    assert r["curriculum"]["history"] == [0, 0]
+
+
+def test_mixed_guard_requires_two_extra_clears(tmp_path):
+    path = tmp_path / "stage4.json"
+    (tmp_path / "best").mkdir()
+    old = dict(level=4, full=True, trial=7, weights=[1], critic=[], moments={})
+    (tmp_path / "best" / path.name).write_text(json.dumps(old))
+    r = dict(old, weights=[2], curriculum=dict(mixed=True, drops=1))
+    assert not c.guard(tmp_path, path, r, 0, 1, compare=lambda w: 1)
+    r["curriculum"]["drops"] = 1
+    assert c.guard(tmp_path, path, r, 0, 2, compare=lambda w: 2)
+    assert r["weights"] == [1]
+
+
 def test_review_and_promotion():
     batch = c.schedule(3, 8, random.Random(7))
     assert batch.count(3) == 5 and batch.count(c.FULL) == 1

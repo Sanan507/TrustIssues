@@ -25,31 +25,6 @@ class AgentType(IntEnum):
     HOLE = 2
 
 
-TAUNT_POOLS: dict[AgentType, dict[str, list[str]]] = {
-    AgentType.SPIKE: {
-        "trap": ["Gotcha!", "Sharp move!", "Pointy surprise!", "Hehe!", "Watch the edge!"],
-        "combo": ["Spike combo!", "Right on cue!", "Two-piece!", "Hehe!"],
-        "kill": ["Gotcha!", "Too sharp!", "Ouch—hehe!", "Nailed it!"],
-        "gravity": ["Upside down!", "Haha! Flip!", "Ceiling spikes!", "Flippy time!"],
-        "surprise": ["Aha! Surprise!", "Nice dodge—NOT!", "Hehe!"],
-    },
-    AgentType.WALL: {
-        "trap": ["Bonk!", "Blocked!", "Oops!", "Dead end!", "Surprise wall!"],
-        "combo": ["Pinched ya!", "Nice try!", "No shortcut!", "Blocked!"],
-        "kill": ["Bonk! Haha!", "Smack!", "Wall wins!", "Oops! Haha!"],
-        "gravity": ["Upside down!", "Haha! Flip!", "Up is down!", "Flip it!"],
-        "surprise": ["Not so fast!", "Bonk!", "Haha!"],
-    },
-    AgentType.HOLE: {
-        "trap": ["Watch your step!", "Going down?", "Haha!", "Floor's gone!", "Mind the gap!"],
-        "combo": ["Drop in!", "See ya!", "Falling for it?", "Haha!"],
-        "kill": ["Going down!", "Bye-bye!", "Haha! Pit!", "Watch your step!"],
-        "gravity": ["Upside down!", "Haha! Fall up!", "Gravity who?", "Flip time!"],
-        "surprise": ["Sneaky, right?", "Oopsie!", "Haha!"],
-    },
-}
-
-
 class AgentSpeechBubble:
     """Clean 2D vector speech bubble with rounded pill, pointer tail, and HUD clearance."""
 
@@ -293,7 +268,6 @@ class TrapAgent:
         self._time: float = random.uniform(0.0, math.tau)
         self._confused_timer: float = 0.0
         self._taunt_cooldown: float = 0.0
-        self._last_taunts: dict[str, str] = {}
         self._facing: int = 1
         self._rotation_rad: float = 0.0
         self._pop_t: float = 1.0
@@ -332,18 +306,10 @@ class TrapAgent:
     def can_taunt(self) -> bool:
         return not self.is_confused and self._taunt_cooldown <= 0.0
 
-    def _pick_taunt(self, category: str) -> str:
-        agent_dict = TAUNT_POOLS.get(self.agent_type, TAUNT_POOLS[AgentType.SPIKE])
-        pool = agent_dict.get(category, agent_dict["trap"])
-        if not pool:
-            return "Hehe!"
-        if len(pool) == 1:
-            return pool[0]
-        last_line = self._last_taunts.get(category, "")
-        candidates = [line for line in pool if line != last_line]
-        chosen = random.choice(candidates) if candidates else pool[0]
-        self._last_taunts[category] = chosen
-        return chosen
+    def mark_trap_action(self) -> None:
+        """Keep the laugh/flip cooldown independent of cosmetic dialogue."""
+        if self.can_taunt():
+            self._taunt_cooldown = 1.15
 
     def show_callout(
         self,
@@ -374,25 +340,6 @@ class TrapAgent:
         self.speech_bubble.show_bubble(text, accent, duration, is_laugh, bg_tint, font)
         self._pop_t = 0.0
         return True
-
-    def taunt_trap(self, category: str = "trap", force: bool = False, duration: float = 1.65) -> bool:
-        return self.show_callout(self._pick_taunt(category), duration, False, force)
-
-    def laugh(self, quip: str = "", play_sound: bool = True) -> None:
-        line = quip if quip else self._pick_taunt("surprise")
-        self.show_callout(line, 1.75, True, True)
-        if play_sound and self.audio is not None:
-            self.audio.play_sfx("laugh", 0.08, -2.0)
-
-    def laugh_on_kill(self, play_sound: bool = True) -> None:
-        self.show_callout(self._pick_taunt("kill"), 1.80, True, True)
-        if play_sound and self.audio is not None:
-            self.audio.play_sfx("laugh", 0.08, -1.5)
-
-    def laugh_gravity_flip(self) -> None:
-        self.show_callout(self._pick_taunt("gravity"), 1.85, True, True, (173, 64, 235))
-        if self.audio is not None:
-            self.audio.play_sfx("laugh", 0.08, -1.5)
 
     def enter_rewind_confusion(self, duration: float = 1.65) -> None:
         self.is_confused = True

@@ -2,6 +2,16 @@
 
 [Back to the game](../README.md)
 
+## Human play and trap learning
+
+Each level keeps its own opponent profile in the local save. The profile represents whoever plays on that save. It stores counts only. A committed trap warning starts a 700 ms observation window. The first jump or dash from 80 ms onward counts as a response. A complete window without either action counts as "hold", even if the player kept running. An overlapping warning replaces an unfinished window. These observations describe timing and cannot prove what caused a jump.
+
+After three observations, a response that accounts for at least 60% of the sample defines the style. Otherwise the style is mixed. A contextual bandit (UCB1) chooses among the four existing ambush plans for that style, excluding the last plan. It tries unused options before balancing the observed hit rate against uncertainty. The plan gets one point for a recent, verified team hit and zero for a player clear after an activation. Unrelated deaths do not update the plan score. Counts decay to keep old habits from dominating.
+
+Individual trap types also track responses. A familiar decoy gets a small bid bonus if players tend to jump or dash after its warnings. A linked spike can bid higher near a predicted landing, and a wall ahead can do the same during a fast dash. The original route check, cooldowns, warning lengths and overlap limits still apply.
+
+Headless training, planner runs and neural runs bypass this profile. Turning on bot control discards the current human sample. The existing trap team and its older learning systems remain active. To reproduce the new checks, run `python -m pytest tests/test_opponent.py tests/test_trap_team.py -q`.
+
 ## Reverse curriculum
 
 Run from a stopped full-network PPO experiment. The first launch copies the actor, critic, Adam moments, trial counters, best checkpoints, validation seed cursor and qualified stages into a separate folder. Keep one writer per folder. Repeat the command to resume. Use `--rounds 1` instead of `--until-target` for a bounded round.

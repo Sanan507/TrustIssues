@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 
 from ..config import COLS, ROWS, TILE_SIZE
 from ..math_utils import RectF, Vec2, clampi
-from .motion_planner import MotionPlanner
+from .motion_planner import MotionPlanner, Switchback
 
 if TYPE_CHECKING:
     from ..entities.player import PlayerExplorer
@@ -18,6 +18,8 @@ class BotPlayer:
     """Autonomous test runner for Trust-Issues stages."""
 
     def __init__(self) -> None:
+        self.gaps = ()
+        self._checked_climb = False
         self.planner = MotionPlanner()
         self._region_anchor = Vec2()
         self._region_time = 0.0
@@ -64,7 +66,8 @@ class BotPlayer:
 
     def reset(self) -> None:
         self.planner.steps.clear()
-        self._region_time = 0.0
+        self.planner.climb = None
+        self._checked_climb = False
         self.current_wp_idx = 1 if len(self.waypoints) > 1 else 0
         self.needs_repath = False
         self._stuck_timer = 0.0
@@ -234,6 +237,17 @@ class BotPlayer:
                 self.needs_repath = True
                 self.planner.steps.clear()
                 self._region_time = 0.0
+            if not self._checked_climb:
+                self._checked_climb = True
+                if getattr(player.game_state, "current_level", 0) in (4, 6):
+                    self.planner.climb = Switchback.from_solids(solids, player.spawn_position, portal)
+            if self.planner.climb:
+                # Do not count retractable floors as secure landings.
+                gaps = tuple((fl.position.x, fl.position.y) for fl in floors if fl.visible)
+                if gaps != self.gaps:
+                    self.planner.steps.clear()
+                    self.gaps = gaps
+                solids = [(r, o) for r, o in solids if type(o).__name__ != "TrapFloor"]
             step = self.planner.next_step(
                 player, delta, solids, [sp.hurt_rect for sp in spikes if sp.visible], portal, self.waypoints
             )
@@ -323,7 +337,8 @@ class BotPlayer:
             # Check shoulder corner clearance (player AABB is +-10px)
             edge_c = clampi(int(math.floor((p_pos.x - move_dir * 16.0) / TILE_SIZE)), 0, COLS - 1)
             edge_blocked = (edge_c, head_r) in solid_cells or (
-                edge_c, clampi(head_r + step_r, 0, ROWS - 1)
+                edge_c,
+                clampi(head_r + step_r, 0, ROWS - 1),
             ) in solid_cells
             if not blocked_now and not edge_blocked:
                 if on_floor and self._jump_cooldown <= 0.0 and dy < -20.0:
@@ -359,9 +374,7 @@ class BotPlayer:
             has_floor_ahead = (c_ahead, r_below) in solid_cells
             if not has_floor_ahead and (platforms or stairs):
                 ref_foot_y = p_pos.y if g_dir > 0 else p_pos.y - 46.0
-                has_floor_ahead = self._is_dynamic_surface_under(
-                    look_x, ref_foot_y, g_dir, platforms, stairs
-                )
+                has_floor_ahead = self._is_dynamic_surface_under(look_x, ref_foot_y, g_dir, platforms, stairs)
             trap_floor_open = False
             for fl in floors:
                 if fl.visible and fl.state != "SOLID":
@@ -430,10 +443,7 @@ class BotPlayer:
             self.status_text = "Air Dash"
 
         # 6. Sliding-anchor net-displacement stuck detector (catches vertical bounce loops too)
-        if (
-            self._progress_wp_idx != self.current_wp_idx
-            or body_pos.distance_to(self._progress_anchor) > 56.0
-        ):
+        if self._progress_wp_idx != self.current_wp_idx or body_pos.distance_to(self._progress_anchor) > 56.0:
             self._progress_anchor = body_pos
             self._progress_timer = 0.0
             self._progress_wp_idx = self.current_wp_idx

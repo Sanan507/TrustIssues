@@ -22,7 +22,7 @@ ACTIONS = (
 INTERVAL = 9
 
 
-def observe(player, solids, spikes, goal):
+def observe(player, solids, spikes, goal, *, mirror=False):
     p, v, g = player.position, player.velocity, player.gravity_dir
     values = [
         (goal.center.x - p.x) / 1000,
@@ -36,7 +36,7 @@ def observe(player, solids, spikes, goal):
     ]
     # Three heights distinguish pits, walls, and overhead obstructions.
     for dx in (-40, 0, 40, 80, 120, 180, 240):
-        x = p.x + dx
+        x = p.x - dx if mirror else p.x + dx
         column = [(r, obj) for r, obj in solids if r.left <= x < r.right]
         for dy in (8, -28, -92):
             y = p.y - 23 + g * (dy + 23)

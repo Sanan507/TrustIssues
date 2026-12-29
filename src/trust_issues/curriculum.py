@@ -86,13 +86,29 @@ def adjust(state, outcomes):
     state["history"] = []
 
 
-def train_batch(r, count, rng, collect):
+def mixed_schedule(lesson, count, rng):
+    """Keep real starts and lower transitions in every upper-jump practice block."""
+    if count < 4:
+        raise ValueError("Mixed practice requires at least four attempts")
+    real = count // 2
+    # Rotate the lower ledges independently of promotion on the upper ones.
+    lower = max(1, count // 8)
+    review = count // 8 if lesson else 0
+    batch = [FULL] * real + [rng.randrange(5, FULL) for _ in range(lower)]
+    batch += [rng.randrange(lesson) for _ in range(review)]
+    batch += [lesson] * (count - len(batch))
+    rng.shuffle(batch)
+    return batch
+
+
+def train_batch(r, count, rng, collect, *, mixed=False):
     state = r.setdefault("curriculum", dict(lesson=0))
     lesson = state["lesson"]
     steps = []
     outcomes = []
     short = lesson == 4 and state.get("short", False)
-    for requested in schedule(lesson, count, rng):
+    sampler = mixed_schedule if mixed else schedule
+    for requested in sampler(lesson, count, rng):
         if short and requested == 4:
             requested = SHORT
         seed = r["seed"] + r["episodes"] % 10000
@@ -158,7 +174,9 @@ def guard(root, path, r, wins, best, *, compare):
         old_wins = compare(json.loads(previous.read_text())["weights"])
         state["drops"] = 0
         state["paired_best"] = old_wins
-        if old_wins > wins:
+        # Avoid undoing several mixed batches for a single extra clear out of 20.
+        margin = 2 if state.get("mixed") else 1
+        if old_wins >= wins + margin:
             restore(r, previous)
             restored = True
     write(path, r)

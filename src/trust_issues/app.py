@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -54,12 +55,18 @@ class TrustIssuesApp:
         storage: LocalStorage | None = None,
         neural_bot: bool = False,
         rl_bot: bool = False,
+        imitation_bot: bool = False,
         rl_directory: Path | None = None,
+        layout_seed: int | None = None,
     ) -> None:
         self.headless = headless
         self.neural_bot = neural_bot
         self.rl_bot = rl_bot
+        self.imitation_bot = imitation_bot
         self.rl_directory = rl_directory
+        self.layout_seed = layout_seed
+        if layout_seed is not None:
+            random.seed(layout_seed)
         self.is_fullscreen: bool = False
         if not headless:
             _enable_windows_dpi_awareness()
@@ -147,7 +154,7 @@ class TrustIssuesApp:
         self._latched_dash_pressed: bool = False
 
         self.game_state.on_bot_toggled.append(self._sync_bot)
-        if bot_enabled or neural_bot or rl_bot:
+        if bot_enabled or neural_bot or rl_bot or imitation_bot:
             self.game_state.set_bot_player_enabled(True)
         if start_level is not None:
             self._start_level_from_select(start_level)
@@ -323,11 +330,19 @@ class TrustIssuesApp:
             if self.hud is not None:
                 self.hud.cleanup()
             policy = None
-            if self.rl_bot:
+            if self.imitation_bot and lvl in (4, 6):
+                from .ai.imitation import load_student
+
+                policy = load_student(lvl)
+                self.game_state.set_bot_player_enabled(True)
+            elif self.imitation_bot:
+                self.game_state.set_bot_player_enabled(False)
+            elif self.rl_bot:
                 from .ai.rl_policy import MODEL_DIR, RLPolicy
 
                 policy = RLPolicy.load(lvl, self.rl_directory or MODEL_DIR)
-            self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets, rl_policy=policy)
+            rng = random.Random(self.layout_seed) if self.layout_seed is not None else None
+            self.director = TrapDirector(lvl, self.game_state, self.audio, self.assets, rng, rl_policy=policy)
             if not self.rl_bot and self.neural_bot and lvl in (1, 2, 3):
                 from .ai.neural import NeuralRunner
 

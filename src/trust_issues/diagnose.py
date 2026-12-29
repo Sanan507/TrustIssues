@@ -30,6 +30,11 @@ def main():
             parser.error(f"Wrong level in {path}")
         if "epoch" in record and args.seed < 1_070_000 and args.seed + args.runs > 1_010_000:
             parser.error("Choose seeds outside the expanded training pool")
+        if record.get("algorithm") == "skill_bandit":
+            if args.seed < 300000000 and args.seed + args.runs > 30000000:
+                parser.error("Choose seeds outside skill training")
+            records[level] = record
+            continue
         pool = 10000 if record.get("algorithm") == "ppo" else 10
         if args.seed < record["seed"] + pool and args.seed + args.runs > record["seed"]:
             parser.error(f"Choose seeds outside the current training batch for stage {level}")
@@ -40,8 +45,21 @@ def main():
     writer.writeheader()
     for level, record in records.items():
         for seed in range(args.seed, args.seed + args.runs):
-            row = dict(level=level, trial=record["trial"], seed=seed)
-            _, row["ticks"], _ = rollout(level, seed, record["weights"], training=False, audit=row)
+            row = dict(level=level, trial=record.get("trial", record.get("episodes")), seed=seed)
+            policy = None
+            if record.get("algorithm") == "skill_bandit":
+                from .ai.climber import Climber
+
+                policy = Climber(record)
+            _, row["ticks"], _ = rollout(
+                level,
+                seed,
+                record.get("weights", []),
+                training=False,
+                audit=row,
+                controls=record.get("controls"),
+                policy=policy,
+            )
             writer.writerow(row)
             sys.stdout.flush()
 
